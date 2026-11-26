@@ -179,6 +179,10 @@ RUN2_CELLS = (
     {"name": "R2-g2-F2-c4-s8", "sender": "F2", "children": C4, "smooth": 0.8, "pacing": 0},
     {"name": "R2-g3-F2-c4-s8-p13", "sender": "F2", "children": C4, "smooth": 0.8, "pacing": 1.3},
     {"name": "R2-h-F4-c5-best", "sender": "F4", "children": C4 + ("fra",), "best": True},
+    # Added in egr11260707 (run by `cells`): three copies stalled with the
+    # best setting, so the clean level is looked for at two.
+    {"name": "R2-i-F4-c2-best", "sender": "F4", "children": C4[:2], "best": True},
+    {"name": "R2-j-F4-c2-s0", "sender": "F4", "children": C4[:2], "smooth": 0, "pacing": 0},
 )
 SMOOTH_TICK_US = 250
 SMOOTH_MIN_DATAGRAMS = 32
