@@ -7686,9 +7686,15 @@ def deployed_summary(state: dict) -> list[str]:
 MEMORY_SAMPLER_DIR = "/var/lib/needletail-runs/memory"  # under NODE_RUNS
 MEMORY_SAMPLER_PID = "/run/needletail-memory-sampler.pid"
 MEMORY_SAMPLER = r"""
-import json, os, ssl, subprocess, sys, time, urllib.request
+import gzip, json, os, ssl, subprocess, sys, threading, time, urllib.request
 port, out, interval = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
 role = sys.argv[4] if len(sys.argv) > 4 else "mesh"
+# The hop journal drained every this many seconds into hops-*.ndjson.gz
+# beside the samples (0: off). cmpd9's /api/hops at collect held only the
+# ring's last two minutes; a drain from a cursor keeps the whole lab.
+hops_every = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+hops_out = out.replace("memory-", "hops-").replace(".ndjson", ".ndjson.gz")
+hops_since = 0
 FAST_FIELDS = @FAST_FIELDS@
 CONTRIB_METRICS = @CONTRIB_METRICS@
 context = ssl.create_default_context()
@@ -7791,6 +7797,48 @@ def sockstat_udp():
     return {}
 
 
+def drain_hops():
+    # Every hop-journal event since the last drain (since_us cursor),
+    # appended to hops_out; the cursor moves past the newest t_us seen.
+    global hops_since
+    with urllib.request.urlopen(f"https://127.0.0.1:{port}/api/hops?since_us={hops_since}",
+                                timeout=15, context=context) as answer:
+        text = answer.read().decode("utf-8", "replace")
+    newest = hops_since
+    kept = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            t_us = int(json.loads(line).get("t_us") or 0)
+        except (ValueError, AttributeError):
+            continue
+        if t_us >= hops_since:
+            kept.append(line)
+            newest = max(newest, t_us + 1)
+    if kept:
+        with gzip.open(hops_out, "at") as handle:
+            handle.write("\n".join(kept) + "\n")
+    hops_since = newest
+    return len(kept)
+
+
+def drain_loop():
+    # Its own thread: a large pull never delays the 1 s samples. Each
+    # drain's count (or error) goes to hops_out's log line in sampler.log.
+    while True:
+        started = time.time()
+        try:
+            count = drain_hops()
+            print(json.dumps({"unix": round(started, 3), "hops_drained": count}), flush=True)
+        except Exception as error:
+            print(json.dumps({"unix": round(started, 3), "hops_error": str(error)[:160]}),
+                  flush=True)
+        time.sleep(max(1.0, hops_every - (time.time() - started)))
+
+
+if hops_every > 0:
+    threading.Thread(target=drain_loop, daemon=True).start()
 next_at = time.time()
 with open(out, "a", buffering=1) as sink:
     while True:
@@ -7849,15 +7897,23 @@ MEMORY_SAMPLER = (MEMORY_SAMPLER
                   .replace("@CONTRIB_METRICS@", json.dumps(sorted(CONTRIB_REPAIR_METRICS))))
 
 
-def memory_sampler_start_script(node: dict, stamp: str, interval_s: float) -> str:
+# The hop journal drain's period, seconds (integration 7: cmpd9's journals
+# covered only the lab's last two minutes, the rings' length at 4K).
+HOPS_DRAIN_S = 20.0
+
+
+def memory_sampler_start_script(node: dict, stamp: str, interval_s: float,
+                                hops_every_s: float = HOPS_DRAIN_S) -> str:
     """What one ssh runs to start a node's memory sampler (one at a time: an
-    earlier one is stopped first)."""
+    earlier one is stopped first). It also drains the node's hop journal
+    every `hops_every_s` (0: off) into hops-<stamp>.ndjson.gz beside its
+    samples, which collect takes with them."""
     port = CONTRIB_HTTP_PORT if node["role"] == "contributor" else HTTP_PORT
     out = f"{MEMORY_SAMPLER_DIR}/memory-{stamp}.ndjson"
     return (f"{memory_sampler_stop_script()}; mkdir -p {MEMORY_SAMPLER_DIR} && "
             f"cat >{MEMORY_SAMPLER_DIR}/sampler.py <<'EOS'\n{MEMORY_SAMPLER}EOS\n"
             f"(setsid nohup python3 {MEMORY_SAMPLER_DIR}/sampler.py {port} {out} {interval_s} "
-            f"{'contributor' if node['role'] == 'contributor' else 'mesh'} "
+            f"{'contributor' if node['role'] == 'contributor' else 'mesh'} {hops_every_s:g} "
             f">{MEMORY_SAMPLER_DIR}/sampler.log 2>&1 </dev/null & echo $! >{MEMORY_SAMPLER_PID}); "
             f"echo {out}")
 

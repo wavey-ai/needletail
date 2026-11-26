@@ -128,7 +128,95 @@ class BusyReasks(unittest.TestCase):
             {"t": 1.0, "total": {"active": 1}}) + "\n")
         report = bench.load_report([item])
         self.assertNotIn("busy_reasks", report[0])
-        self.assertFalse([line for line in bench.load_lines(report) if "busy" in line])
+        self.assertFalse([line for line in bench.load_lines(report) if "busy re-asks" in line])
+
+
+class LoadProcesses(unittest.TestCase):
+    """Integration 7 (cmpd9: the one load host saturated before any edge
+    refused): each site's crowd over --load-processes processes (2 by
+    default), and each process's own saturation decides whether its figures
+    are read."""
+
+    def test_the_crowd_is_split_and_the_load_side_judged(self):
+        args = parse("--load-listeners", "51", "--load-ramp", "25@0,50@12", "--no-up",
+                     "--load-direct")
+        self.assertEqual(args.load_processes, 2)
+        with mock.patch.object(bench.lab, "edges", return_value=["lon-edge-1", "lon-edge-2"]):
+            items = bench.load_commands(args, pathlib.Path("/x"))
+        self.assertEqual([item["process"] for item in items], [1, 2])
+        ramps = [item["command"][item["command"].index("--ramp") + 1] for item in items]
+        self.assertEqual(ramps, ["25@0,50@12", "25@0,50@12"])
+        self.assertEqual([pathlib.Path(item["out"]).name for item in items],
+                         ["load-london", "load-london-2"])
+        self.assertEqual(bench.split_count(103, 2, 0) + bench.split_count(103, 2, 1), 103)
+        self.assertEqual(bench.split_ramp("51@0,101@5", 2, 1), "25@0,50@5")
+        clean = bench.load_side({"load_host": {"udp_rcvbuf_errors": 0}, "total": {}})
+        self.assertTrue(clean["readable"])
+        broke = bench.load_side({"load_host_saturated": True,
+                                 "load_host": {"first_saturated": {"t": 51},
+                                               "udp_rcvbuf_errors": 32_400_000},
+                                 "total": {"socket_drops": 9}})
+        self.assertFalse(broke["readable"])
+        self.assertEqual(broke["load_host"]["socket_drops"], 9)
+
+
+class HeldSessions(unittest.TestCase):
+    """Integration 7 (cmpd9): held 4K viewers through sessions of the video
+    sender, scored one session at a time from the client's per-session
+    record (each session's parts in part order, one after the other)."""
+
+    def write_viewer(self, directory: pathlib.Path, sessions: list[list[int]],
+                     late: tuple[int, int] | None = None) -> pathlib.Path:
+        rows = ["part,arrival_unix_us,bytes,published_unix_us,available_unix_us,kernel_unix_us,"
+                "edge,lane"]
+        base = 1_000_000_000_000
+        for number, parts in enumerate(sessions):
+            start = base + number * 200_000_000
+            for part in parts:
+                published = start + int(part * 1e6 / 24)
+                delay = 50_000
+                if late and number == late[0] and part == late[1]:
+                    delay = 900_000
+                rows.append(f"{part},{published + delay},{1_000_000 if part % 48 == 0 else 100},"
+                            f"{published},0,0,lon-edge-1,fast")
+        report = directory / "lon-readers.4k.udp0.json"
+        report.with_name("lon-readers.4k.udp0.arrivals.csv").write_text("\n".join(rows) + "\n")
+        report.write_text(json.dumps({"sessions": [
+            {"first_part": parts[0], "last_part": parts[-1], "expected_parts": len(parts) + 1,
+             "received_parts": len(parts), "missing_parts": 1} for parts in sessions]}))
+        return report
+
+    def test_each_session_is_scored_on_its_own(self):
+        directory = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        whole = list(range(0, 24 * 30))
+        report = self.write_viewer(directory, [list(range(500, 500 + 24 * 30)), whole, whole],
+                                   late=(1, 24 * 15))
+        sessions = bench.split_sessions(report.with_name("lon-readers.4k.udp0.arrivals.csv"))
+        self.assertEqual([len(item) for item in sessions], [720, 720, 720])
+        self.assertEqual(min(sessions[1]), 0)
+        held = bench.held_report([{"kind": "udp", "site": "london", "host": "lon-readers",
+                                   "report": str(report)},
+                                  {"kind": "hls", "site": "london", "host": "lon-readers"}],
+                                 [{"session": 2}], 24.0)
+        viewer = held["regions"]["london"]["viewers"][0]
+        self.assertEqual([item["session"] for item in viewer["sessions"]], [1, 2, 3])
+        self.assertTrue(viewer["sessions"][0]["carried"])
+        # One part 900 ms late in session 2 (past 250 ms over the median).
+        self.assertEqual(viewer["sessions"][1]["late"], 1)
+        self.assertEqual(viewer["sessions"][2]["missing"], 1)
+        self.assertEqual(held["regions"]["london"]["carried"], [True, True, True])
+        text = "\n".join(bench.held_lines(held))
+        self.assertIn("london: carried by session yes yes yes", text)
+
+    def test_the_run_lasts_every_session(self):
+        args = parse("--held-sessions", "3", "--seconds", "100", "--video-mbps", "247")
+        self.assertEqual(args.held_sessions, 3)
+        with self.assertRaises(SystemExit):
+            bench.check_held(parse("--held-sessions", "3"))
+        checked = bench.check_held(args)
+        self.assertEqual((checked.session_seconds, checked.seconds), (100, 300))
+        self.assertIsNone(bench.held_restarter(parse(), pathlib.Path("/x"), 0.0, []))
 
 
 class ClientDrops(unittest.TestCase):
@@ -801,7 +889,7 @@ class EdgeLoad(unittest.TestCase):
     def test_a_crowd_for_each_site_over_its_edges(self):
         args = parse("--load-listeners", "64", "--load-sites", "london,newyork",
                      "--load-args=--silence-nack false", "--payload", "opus",
-                     "--load-direct", "--no-up")
+                     "--load-direct", "--no-up", "--load-processes", "1")
         edges = {"london": ["lon-edge-1", "lon-edge-2"], "newyork": ["new-edge-1"]}
         with mock.patch.object(bench.lab, "edges", side_effect=lambda site: edges[site]):
             items = bench.load_commands(args, pathlib.Path("/x"))

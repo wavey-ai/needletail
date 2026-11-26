@@ -263,12 +263,30 @@ def build_parser() -> argparse.ArgumentParser:
                              "needletail-load listeners subscribe and move through the site's "
                              "/api/assignment (every distributor and edge of the site an entry "
                              "point; Phase AM 10), as real clients do")
+    parser.add_argument("--held-sessions", type=int, default=0, metavar="N",
+                        help="the clients run through N sessions of --seconds each, held: "
+                             "between sessions only the 4K video sender restarts (a new "
+                             "session numbered from 0, as the referee's --held-sessions does; "
+                             "the contributor, the audio sender and the clients go on). Each "
+                             "4K UDP viewer's sessions are scored one by one from its "
+                             "per-session record (held-sessions.json, integration 7, cmpd9)")
+    parser.add_argument("--held-gap-seconds", type=float, default=3.0,
+                        help="with --held-sessions: the sender is stopped this long between "
+                             "sessions (cmpd9: 3.4 s from a session's last part to the next's "
+                             "first)")
     parser.add_argument("--split-client-cpus", action="store_true",
                         help="the readers, probes and 4K viewers on one half of the layout's "
                              "client CPUs and the crowd's load tool on the other "
                              "(edge_lab.rest_split), and each client's run-queue wait and its "
                              "namespace's UDP receive drops recorded (client-cpu.json): a 4K "
                              "viewer then does not wait behind the crowd (integration 6)")
+    parser.add_argument("--load-processes", type=int, default=2, metavar="N",
+                        help="each site's crowd split over N needletail-load processes (each "
+                             "its share of the listeners and of every ramp step, its own out "
+                             "directory); integration 7 (cmpd9: one 4-worker load host broke "
+                             "before the edges did): at least 2. Each process's own saturation "
+                             "(CPU, socket and receive-buffer drops) is checked before its "
+                             "crowd figures are read")
     parser.add_argument("--load-direct", action="store_true",
                         help="needletail-load listener i starts at edge i mod n and never asks "
                              "an entry (before integration 6 the default: refused listeners "
@@ -549,6 +567,156 @@ def schedstat(pid: int) -> tuple[int, int] | None:
     except (OSError, ValueError, IndexError):
         return None
     return run, wait
+
+
+def check_held(args):
+    """--held-sessions N (N > 1): a 4K source is needed, and the run (the
+    clients, samplers and window) lasts N sessions of --seconds each."""
+    if args.held_sessions < 0 or args.held_gap_seconds < 0:
+        raise SystemExit("--held-sessions and --held-gap-seconds are 0 or more")
+    if args.held_sessions > 1 and not getattr(args, "session_seconds", None):
+        if not (args.video_clip or args.video_mbps):
+            raise SystemExit("--held-sessions restarts the 4K video sender: give --video-clip "
+                             "or --video-mbps")
+        args.session_seconds = args.seconds
+        args.seconds = args.seconds * args.held_sessions
+    return args
+
+
+def held_restarter(args, clip: pathlib.Path, began: float, record: list):
+    """With --held-sessions N: stop the 4K video sender at each session's
+    end, wait --held-gap-seconds and start it again (edge_lab's sources: the
+    contributor, the audio sender and the clients go on), recording each
+    restart's stop and start (Unix s). A thread; None without held sessions."""
+    import threading
+    held = getattr(args, "held_sessions", 0) or 0
+    if held <= 1:
+        return None
+    each = args.session_seconds
+
+    def run() -> None:
+        for number in range(2, held + 1):
+            time.sleep(max(0.0, began + (number - 1) * each - time.time()))
+            entry = {"session": number}
+            try:
+                sources = lab.load("sources.json")
+                pid = sources.get("video")
+                if pid is not None:
+                    try:
+                        os.killpg(int(pid), signal.SIGTERM)
+                    except OSError:
+                        pass
+                entry["stopped_unix"] = round(time.time(), 3)
+                time.sleep(max(0.0, args.held_gap_seconds))
+                remaining = max(10, int(began + held * each - time.time()) + 120)
+                lab.start_sources(remaining, video=True, audio=None, clip=clip)
+                entry["started_unix"] = round(time.time(), 3)
+                log(f"held sessions: video sender restarted, session {number} of {held}")
+            except Exception as error:  # noqa: BLE001 - a record, never a crash
+                entry["error"] = f"{type(error).__name__}: {error}"[:300]
+            record.append(entry)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def split_sessions(path: pathlib.Path) -> list[dict[int, tuple[int, int, int]]]:
+    """A UDP client's --arrivals file, one {part: (arrival_us, bytes,
+    published_us)} a source session: the client writes each session's parts
+    in part order, one session after the other (a new session numbers its
+    parts from 0 again), so a part number below the one before starts the
+    next."""
+    sessions: list[dict] = []
+    last = None
+    try:
+        handle = path.open()
+    except OSError:
+        return sessions
+    with handle:
+        for row in csv.DictReader(handle):
+            try:
+                part = int(row["part"])
+                value = (int(row["arrival_unix_us"]), int(row["bytes"]),
+                         int(row.get("published_unix_us") or 0))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if last is None or part < last:
+                sessions.append({})
+            sessions[-1].setdefault(part, value)
+            last = part
+    return sessions
+
+
+def held_report(items: list[dict], restarts: list, fps: float) -> dict:
+    """With --held-sessions: each 4K UDP viewer's sessions scored one by one
+    by the referee's rule (gate.referee_verdict: from 5 s into the session to
+    3 s before its end, on time within 250 ms of the viewer's median, no
+    stall over 500 ms), with the client's own per-session counts (its
+    report's `sessions`); a region carries a session when its better viewer
+    does."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_for_held", HERE / "gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    regions: dict[str, dict] = {}
+    for item in items:
+        if item.get("kind") != "udp":
+            continue
+        report_path = pathlib.Path(item["report"])
+        try:
+            report = json.loads(report_path.read_text())
+        except (OSError, ValueError):
+            report = {}
+        counted = report.get("sessions") or []
+        viewer = {"host": item["host"], "report": report_path.name, "sessions": []}
+        for number, arrivals in enumerate(
+                split_sessions(report_path.with_name(report_path.name.replace(
+                    ".json", ".arrivals.csv"))), 1):
+            pubs = [value[2] for value in arrivals.values() if value[2]]
+            verdict = (gate.referee_verdict(arrivals, min(pubs), max(pubs), fps)
+                       if pubs else {"error": "no publication times", "carried": False})
+            own = counted[number - 1] if number - 1 < len(counted) else {}
+            viewer["sessions"].append({
+                "session": number, "parts": len(arrivals),
+                "first_part": min(arrivals) if arrivals else None,
+                "expected": own.get("expected_parts"), "missing": own.get("missing_parts"),
+                **{key: verdict.get(key) for key in ("carried", "on_time_fraction",
+                                                      "longest_stall_ms", "late", "missing",
+                                                      "undecodable", "median_ms", "p99_ms",
+                                                      "error")
+                   if key in verdict and key != "missing"},
+                "window_missing": verdict.get("missing")})
+        regions.setdefault(item["site"], {"viewers": []})["viewers"].append(viewer)
+    for region in regions.values():
+        count = max((len(viewer["sessions"]) for viewer in region["viewers"]), default=0)
+        region["carried"] = [any(len(viewer["sessions"]) > index
+                                 and viewer["sessions"][index].get("carried")
+                                 for viewer in region["viewers"]) for index in range(count)]
+    return {"restarts": restarts, "regions": regions}
+
+
+def held_lines(held: dict | None) -> list[str]:
+    if not held:
+        return []
+    lines = ["", "held sessions (video sender restarted between them; each session scored "
+                 "on its own, the region by its better viewer)"]
+    for restart in held.get("restarts") or []:
+        lines.append(f"  restart to session {restart.get('session')}: stopped "
+                     f"{restart.get('stopped_unix')} started {restart.get('started_unix')}"
+                     + (f" ERROR {restart['error']}" if restart.get("error") else ""))
+    for site, region in sorted(held.get("regions", {}).items()):
+        lines.append(f"  {site}: carried by session "
+                     + " ".join("yes" if ok else "NO" for ok in region["carried"]))
+        for viewer in region["viewers"]:
+            for item in viewer["sessions"]:
+                share = item.get("on_time_fraction")
+                lines.append(f"    {viewer['report']:<30} s{item['session']} parts {item['parts']} "
+                             f"missing {item.get('missing')}/{item.get('expected')} on time "
+                             f"{'-' if share is None else f'{share * 100:.2f}%'} stall "
+                             f"{item.get('longest_stall_ms')} ms; whole: "
+                             f"{'yes' if item.get('carried') else 'NO'}")
+    return lines
 
 
 def client_kind(item: dict) -> str:
@@ -1088,7 +1256,7 @@ def load_commands(args, out: pathlib.Path) -> list[dict]:
         targets = [f"{lab.node(name)['public_ipv4']}:{CLIENT_UDP_PORT}" for name in edges]
         count = args.load_listeners * len(edges)
         ramp = load_ramp(args.load_ramp, len(edges)) if args.load_ramp else f"{count}@0"
-        directory = out / f"load-{site}"
+        processes = max(1, int(getattr(args, "load_processes", 1) or 1))
         # needletail-load takes --edges or --entry, never both: the edges
         # only without entry points.
         assign = ["--edges", ",".join(targets)]
@@ -1101,15 +1269,40 @@ def load_commands(args, out: pathlib.Path) -> list[dict]:
                        for name in [*planned_nodes(args, "distributor", site), *edges]]
             assign = ["--entry", ",".join(entries), "--tls-ca", lab.ca_file(),
                       "--server-name", lab.SERVER_NAME]
-        items.append({"site": site, "host": LOAD_HOSTS[site], "edges": dict(zip(targets, edges)),
-                      "per_edge": args.load_listeners, "ramp": ramp, "out": str(directory),
-                      "command": [str(LOAD_BIN), *assign,
-                                  "--stream", str(PAYLOAD_STREAM[args.payload]),
-                                  "--listeners", str(count), "--ramp", ramp,
-                                  "--duration", str(args.seconds), "--out", str(directory),
-                                  "--label", f"{args.name}-{site}", "--quiet",
-                                  *split(args.load_args)]})
+        for index in range(processes):
+            share = split_count(count, processes, index)
+            share_ramp = split_ramp(ramp, processes, index)
+            if share <= 0 and share_ramp.endswith("@0") and share_ramp.startswith("0@"):
+                continue
+            directory = out / (f"load-{site}" if index == 0 else f"load-{site}-{index + 1}")
+            items.append({"site": site, "host": LOAD_HOSTS[site], "process": index + 1,
+                          "processes": processes, "edges": dict(zip(targets, edges)),
+                          "per_edge": args.load_listeners, "ramp": share_ramp,
+                          "out": str(directory),
+                          "command": [str(LOAD_BIN), *assign,
+                                      "--stream", str(PAYLOAD_STREAM[args.payload]),
+                                      "--listeners", str(share), "--ramp", share_ramp,
+                                      "--duration", str(args.seconds), "--out", str(directory),
+                                      "--label", f"{args.name}-{site}"
+                                      + (f"-{index + 1}" if index else ""), "--quiet",
+                                      *split(args.load_args)]})
     return items
+
+
+def split_count(count: int, parts: int, index: int) -> int:
+    """Process `index`'s share of `count` listeners over `parts` processes
+    (the first take one more when it does not divide)."""
+    return count // parts + (1 if index < count % parts else 0)
+
+
+def split_ramp(ramp: str, parts: int, index: int) -> str:
+    """needletail-load's --ramp ("count@second,...", counts total) for
+    process `index` of `parts`: each step's count shared as split_count."""
+    steps = []
+    for item in [piece for piece in ramp.split(",") if piece]:
+        count, _, second = item.partition("@")
+        steps.append(f"{split_count(int(count), parts, index)}@{second}")
+    return ",".join(steps)
 
 
 def edge_client_stats() -> dict[str, dict]:
@@ -1508,6 +1701,8 @@ def load_report(items: list[dict]) -> list[dict]:
                         if key in row}
                         for edge, row in (summary.get("per_edge") or {}).items()},
                     "saturated": summary.get("load_host_saturated"),
+                    "process": item.get("process", 1),
+                    **load_side(summary),
                     **busy_reasks(pathlib.Path(item["out"]) / "intervals.jsonl",
                                   total.get("listeners_started"), summary.get("duration_s")),
                     **{key: slim(summary.get(key)) for key in (
@@ -1560,6 +1755,27 @@ def busy_reasks(path: pathlib.Path, listeners, duration_s) -> dict:
     return out
 
 
+def load_side(summary: dict) -> dict:
+    """A needletail-load process's own state over the run (its summary's
+    load_host): whether its crowd figures can be read at all. Integration
+    7, cmpd9: the load host saturated at 51 s and dropped 32.4 M datagrams
+    before any edge refused, so the refusal-before-loss order was
+    unreadable. Readable only when it never saturated and dropped nothing
+    (socket, receive-buffer or NIC)."""
+    host = summary.get("load_host") or {}
+    drops = {key: host.get(key) or 0 for key in ("udp_rcvbuf_errors", "udp_in_errors",
+                                                 "nic_rx_drops")}
+    socket_drops = (summary.get("total") or {}).get("socket_drops") or 0
+    saturated = bool(summary.get("load_host_saturated"))
+    return {"load_host": {"first_saturated": host.get("first_saturated"),
+                          "process_cpu_cores_max": host.get("process_cpu_cores_max"),
+                          "host_cpu_busy_max": host.get("host_cpu_busy_max"),
+                          "core_busy_max": host.get("core_busy_max"),
+                          "worker_busy_max": host.get("worker_busy_max"),
+                          "socket_drops": socket_drops, **drops},
+            "readable": not saturated and socket_drops == 0 and not any(drops.values())}
+
+
 def slim(value):
     """A histogram without its buckets."""
     if isinstance(value, dict):
@@ -1581,6 +1797,15 @@ def load_lines(report: list[dict]) -> list[str]:
             lines.append(f"  {item['site']}: {item['error']}")
             continue
         total = item["total"]
+        host = item.get("load_host") or {}
+        lines.append(f"  {item['site']} load process {item.get('process', 1)}: "
+                     + ("READABLE" if item.get("readable") else "NOT READABLE (the load side "
+                        "saturated or dropped: do not read this crowd's figures)")
+                     + f"; saturated at {host.get('first_saturated')}, process CPU max "
+                     f"{host.get('process_cpu_cores_max')} cores, worker busy max "
+                     f"{host.get('worker_busy_max')}, socket drops {host.get('socket_drops')}, "
+                     f"rcvbuf errors {host.get('udp_rcvbuf_errors')}, NIC drops "
+                     f"{host.get('nic_rx_drops')}")
         lines.append(f"  {item['site']}: {item['per_edge']} a edge (ramp {item['ramp']}), "
                      f"saturated {item.get('saturated')}: "
                      + " ".join(f"{key} {dist(value)}" for key, value in total.items()))
@@ -2026,6 +2251,10 @@ def run(args, steps: dict, record: "PassRecord") -> int:
             # The 4K stream's hops (no source clock: from the contributor on).
             "hops": hops.analyse(video_nodes, video_events, [], VIDEO_STREAM, None,
                                  since_us=since_us, until_us=ended_us)}
+        if (getattr(args, "held_sessions", 0) or 0) > 1:
+            fps = video["source"].get("fps") or args.video_fps
+            result["held"] = held_report(video["viewers"], steps.get("held_restarts") or [], fps)
+            (out / "held-sessions.json").write_text(json.dumps(result["held"], indent=1) + "\n")
     lines = [f"latency bench {args.name}: {args.seconds} s, {args.readers} reader(s) of each kind "
              f"on {args.hosts}",
              f"lab settings: {' '.join(steps['lab_up'] or ['(running lab)'])}",
@@ -2075,6 +2304,7 @@ def run(args, steps: dict, record: "PassRecord") -> int:
         lines += more
     lines += video_summary_lines(video["source"] if regions else None, regions,
                                  video["frame_deadline_ms"])
+    lines += held_lines(result.get("held"))
     lines += node_summary_lines(measured.get("nodes"))
     lines += node_traffic_lines(measured.get("nodes"), 1e6 / epoch["epoch_us"])
     text = "\n".join(lines) + "\n\n" + hops.format_summary(result)
@@ -2218,6 +2448,10 @@ def measure(args, steps: dict, out: pathlib.Path) -> tuple[dict, list[dict], int
                                             stderr=handle, stdin=subprocess.DEVNULL,
                                             start_new_session=True))
         log(f"{len(readers)} reader processes for {args.seconds} s")
+        if video["source"] is not None and (getattr(args, "held_sessions", 0) or 0) > 1:
+            steps["held_restarts"] = []
+            held_restarter(args, pathlib.Path(video["source"]["path"]), began_us / 1e6,
+                           steps["held_restarts"])
         if loads or steps["readers"] or steps["udp_clients"] or video["viewers"]:
             # Every pass (integration 6): each client's CPU and run-queue
             # wait, its own UDP sockets' drops, and each client namespace's
@@ -2387,6 +2621,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--video-readers and --video-udp-clients are 0 or more")
     if args.udp_clients < 0:
         raise SystemExit("--udp-clients is 0 or more")
+    check_held(args)
     if sum(bool(item) for item in (args.reader_netem, args.client_loss, args.reader_loss)) > 1:
         raise SystemExit("give one of --client-loss, --reader-netem and --reader-loss")
     if args.client_loss:

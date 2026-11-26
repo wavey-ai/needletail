@@ -329,6 +329,58 @@ class Sampler(unittest.TestCase):
         self.assertIn(" 1.0 mesh ", edge)
 
 
+class HopsDrain(unittest.TestCase):
+    """Integration 7: cmpd9's hop journals held only the rings' last two
+    minutes at collect. The node sampler drains /api/hops from a cursor every
+    HOPS_DRAIN_S into hops-<stamp>.ndjson.gz beside its samples."""
+
+    def test_the_drain_appends_each_event_once(self):
+        import gzip
+        import shutil
+        import tempfile
+        directory = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        out = directory / "memory-T.ndjson"
+        source = deploy.MEMORY_SAMPLER.split("\nif hops_every > 0:")[0]
+        asked = []
+        journal = [{"t_us": 10, "hop": "a"}, {"t_us": 20, "hop": "b"}]
+
+        class Answer:
+            def __init__(self, text):
+                self.text = text
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return self.text.encode()
+
+        def urlopen(url, timeout=None, context=None):
+            since = int(url.split("since_us=")[1])
+            asked.append(since)
+            return Answer("\n".join(json.dumps(event) for event in journal
+                                    if event["t_us"] >= since) + "\n")
+
+        names: dict = {}
+        with unittest.mock.patch.object(sys, "argv",
+                                        ["sampler.py", "1", str(out), "1.0", "mesh", "20"]):
+            exec(compile(source, "sampler", "exec"), names)
+        with unittest.mock.patch.object(names["urllib"].request, "urlopen", urlopen):
+            self.assertEqual(names["drain_hops"](), 2)
+            journal.append({"t_us": 35, "hop": "c"})
+            self.assertEqual(names["drain_hops"](), 1)
+            self.assertEqual(names["drain_hops"](), 0)
+        self.assertEqual(asked, [0, 21, 36])
+        with gzip.open(directory / "hops-T.ndjson.gz", "rt") as handle:
+            lines = [json.loads(line) for line in handle if line.strip()]
+        self.assertEqual([line["hop"] for line in lines], ["a", "b", "c"])
+        edge = deploy.memory_sampler_start_script({"role": "edge"}, "T", 1.0)
+        self.assertIn(f" 1.0 mesh {deploy.HOPS_DRAIN_S:g} ", edge)
+
+
 class RunUsage(unittest.TestCase):
     def snapshot(self, plane, memory, service="needletail-mesh"):
         return {"service": service, "relay_session": {"fast_plane": plane},
