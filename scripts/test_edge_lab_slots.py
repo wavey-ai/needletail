@@ -52,6 +52,46 @@ class Base(unittest.TestCase):
         self.work.mkdir()
 
 
+class RelayTier(Base):
+    """Integration 7 (topo4k): `up relay_tier=1` adds London's long-haul
+    relays lon-lh-1/2, fed by lon-dist-a/b over the VLAN, which feed New
+    York's forwarders: each far forwarder's full copy by its own chain and
+    repair from the other. Without it the lab is as before."""
+
+    def tearDown(self):
+        lab.set_relay_tier(False)
+
+    def test_the_relay_tier_is_off_unless_asked_and_its_tree_is_the_topology_s(self):
+        self.assertNotIn("lon-lh-1", lab.names())
+        self.assertNotIn("relay_parents", lab.node("new-dist-a"))
+        lab.set_relay_tier(True)
+        self.assertTrue(lab.relay_tier())
+        self.assertEqual(lab.names("distributor", "london")[-2:], ["lon-lh-1", "lon-lh-2"])
+        self.assertEqual(lab.node("lon-lh-1")["relay_parents"], ["lon-dist-a", "lon-dist-b"])
+        self.assertTrue(lab.node("lon-lh-2")["long_haul"])
+        deploy = lab.deploy_module()
+        state = lab.lab_state()
+        for name in ("lon-dist-c", "new-dist-c", "contrib-lon-b", "relay-primary",
+                     "relay-secondary"):
+            state["nodes"].pop(name, None)
+            state["slots"].pop(name, None)
+        settings = dict(deploy.DEFAULT_SETTINGS)
+        state = deploy.active_state(state, settings)
+        tree = deploy.relay_tree(state, settings)
+        self.assertEqual([item["name"] for item in tree["first"]], ["lon-dist-a", "lon-dist-b"])
+        parents = {child["node"]["name"]: (child["primary"]["name"], child["secondary"]["name"])
+                   for child in tree["children"]}
+        self.assertEqual(parents["lon-lh-1"], ("lon-dist-a", "lon-dist-b"))
+        self.assertEqual(parents["new-dist-a"], ("lon-lh-1", "lon-lh-2"))
+        self.assertEqual(parents["new-dist-b"], ("lon-lh-2", "lon-lh-1"))
+        feed = deploy.fast_plane_feed(state, deploy.class_plan(settings))
+        # Relays have no edges: the edges are fed by their own region's forwarders.
+        self.assertEqual({item["primary"]["name"] for item in feed["edges"].values()},
+                         {"lon-dist-a", "lon-dist-b", "new-dist-a", "new-dist-b"})
+        lab.set_relay_tier(False)
+        self.assertNotIn("lon-lh-1", lab.names())
+
+
 class Slots(Base):
     def test_lon_dist_c_is_a_slot_and_out_of_service_until_taken_in(self):
         self.assertEqual(lab.slot_nodes(), ["lon-dist-c", "new-dist-c"])

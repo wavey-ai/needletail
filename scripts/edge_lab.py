@@ -222,6 +222,28 @@ def work_dir(environ=os.environ) -> pathlib.Path:
 
 LAB_ID = lab_id()
 WORK = work_dir()
+
+
+def relay_tier() -> bool:
+    """Whether this lab has the London relay tier (`up relay_tier=1`)."""
+    return (WORK / "relay-tier.json").exists()
+
+
+def set_relay_tier(on: bool) -> None:
+    """Record the relay tier for this lab and put its relays in NODES (or
+    take them out), so that every later command of the lab sees them."""
+    if on:
+        WORK.mkdir(parents=True, exist_ok=True)
+        (WORK / "relay-tier.json").write_text(json.dumps({"relays": [
+            name for name, *_ in RELAY_TIER_NODES]}) + "\n")
+        for item in RELAY_TIER_NODES:
+            if item not in NODES:
+                NODES.append(item)
+    else:
+        (WORK / "relay-tier.json").unlink(missing_ok=True)
+        for item in RELAY_TIER_NODES:
+            if item in NODES:
+                NODES.remove(item)
 MESH_ROOT = pathlib.Path(os.environ.get(
     "NEEDLETAIL_AV_MESH_ROOT", str(WORKSPACE / "av-mesh-features")))
 AV_MESH = pathlib.Path(os.environ.get(
@@ -414,6 +436,21 @@ NODES = [
     ("contrib-lon-b", "contributor", "london", "gb-lon", "10.90.0.7", "10.77.1.7"),
     ("lon-src", "load", "london", "gb-lon", "10.90.0.4", "10.77.1.4"),
 ]
+# The London long-haul relay tier (topo4k, integration 7), with `up
+# relay_tier=1` only: two relays fed over the London VLAN by lon-dist-a/b
+# (each a primary and the other a secondary), which feed New York's
+# forwarders over the public network (a region's two full copies by chains
+# that share no node below the contributor, repair from the other chain).
+RELAY_TIER_NODES = [
+    ("lon-lh-1", "distributor", "london", "gb-lon", "10.90.0.31", "10.77.1.31"),
+    ("lon-lh-2", "distributor", "london", "gb-lon", "10.90.0.32", "10.77.1.32"),
+]
+RELAY_TIER_PARENTS = {"lon-lh-1": ["lon-dist-a", "lon-dist-b"],
+                      "lon-lh-2": ["lon-dist-b", "lon-dist-a"],
+                      "new-dist-a": ["lon-lh-1", "lon-lh-2"],
+                      "new-dist-b": ["lon-lh-2", "lon-lh-1"]}
+if relay_tier():
+    NODES.extend(item for item in RELAY_TIER_NODES if item not in NODES)
 # The standby contributor (the topology's `"standby": true`) and the source
 # host (a load host of purpose "source").
 STANDBY_CONTRIBUTORS = ("contrib-lon-b",)
@@ -536,6 +573,10 @@ def node(name: str) -> dict:
         if item == name:
             extra = ({"standby": True} if item in STANDBY_CONTRIBUTORS else
                      {"purpose": "source"} if item == SOURCE_HOST else {})
+            if item in RELAY_TIER_PARENTS and relay_tier():
+                extra["relay_parents"] = list(RELAY_TIER_PARENTS[item])
+                if any(item == relay for relay, *_ in RELAY_TIER_NODES):
+                    extra["long_haul"] = True
             return {"name": item, "role": role, "site": site, "region": region,
                     "public_ipv4": public, "vlan_ipv4": vlan, **extra}
     for item, site, public in READER_HOSTS:
@@ -2449,13 +2490,17 @@ def up(overrides: list[str], start: bool = True) -> dict:
     slots = set(DEFAULT_SLOTS)
     first_cpu = None
     cpus = os.environ.get("NEEDLETAIL_EDGE_LAB_CPUS") or None
-    take = overlap = realtime = layout = own = False
+    take = overlap = realtime = layout = own = tier = False
     leave_out = None
     for item in overrides:
         key, _, value = item.partition("=")
         if key == "own_cpus":
             # A lab setting: the own-CPU layout of the whole host.
             own = switch(key, value)
+            continue
+        if key == "relay_tier":
+            # A lab setting: London's long-haul relay tier (topo4k).
+            tier = switch(key, value)
             continue
         if key == "leave_out":
             # A lab setting: nodes (or sites) not rendered, started or given CPUs.
@@ -2508,6 +2553,8 @@ def up(overrides: list[str], start: bool = True) -> dict:
             next_only.append(item[2:])
         else:
             plain.append(item)
+    # A lab has the relay tier only when its `up` says so.
+    set_relay_tier(tier)
     if first_cpu is not None and cpus is not None:
         raise LabError(f"node_cpus={first_cpu} is the layout of one lab on the whole host and "
                        f"cpus={cpus} that of a lab in a range: give one")
