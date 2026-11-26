@@ -2307,6 +2307,10 @@ def run(args, steps: dict, record: "PassRecord") -> int:
     if video["source"] is not None and video["viewers"]:
         regions = video_report(video["viewers"], video["frame_deadline_ms"], since_us, ended_us)
         video_nodes, video_events = measured.get("video_journal") or ({}, [])
+        # The 4K stream's raw hop events too (block 3: the contributor's send
+        # spread and overlap per lane, from contrib sent_first/sent).
+        if video_events:
+            hops.save_raw(out / "video-hops.raw.ndjson", video_nodes, video_events, None)
         result["video"] = {
             "source": video["source"], "frame_deadline_ms": video["frame_deadline_ms"],
             "regions": regions,
