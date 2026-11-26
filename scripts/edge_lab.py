@@ -1845,6 +1845,31 @@ def set_net(name: str, network: str, direction: str, spec: str | None) -> None:
     save("shaped.json", shaped)
 
 
+def set_net_rate(name: str, network: str, rate_kbit: int | None) -> str:
+    """Cap (or uncap, `rate_kbit` None) what a node sends on one link, in
+    place: `tc qdisc change` of the link's root netem with the link's own
+    specification and the rate (`rate 0bit` to remove it), so that nothing
+    queued is dropped and the host qdisc under it stays (set_net deletes and
+    re-adds the netem, which drops the packets in flight: block 4's caps).
+    Returns the qdisc as shown."""
+    inside, _outside = link_names(name)[network]
+    if network == "vlan" and node(name)["vlan_ipv4"] is None:
+        raise LabError(f"{name} has no private network")
+    words = [word for word in base_spec(name, network).split() if word != "ordered"]
+    words += ["rate", f"{int(rate_kbit)}kbit" if rate_kbit else "0bit"]
+    run_in(name, ["tc", "qdisc", "change", "dev", inside, "root", "handle", "1:", "netem",
+                  *words], check=False)
+    shown = run_in(name, ["tc", "qdisc", "show", "dev", inside])
+    shown = shown.decode() if isinstance(shown, bytes) else shown
+    if ("rate" in shown.split()) != bool(rate_kbit):
+        raise LabError(f"{name}: {inside} carries '{shown.strip()[:200]}' after a rate change "
+                       f"to {rate_kbit} kbit/s")
+    shaped = load("shaped.json")
+    shaped[f"{name}/{network}/out-rate"] = rate_kbit
+    save("shaped.json", shaped)
+    return shown
+
+
 def set_tcp_per_packet(per_packet: bool, site: str | None = None) -> None:
     """Make the caches of a site send one TCP segment in each packet, or let
     them hand the kernel large segments again.

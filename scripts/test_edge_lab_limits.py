@@ -931,6 +931,28 @@ class RealTime(Isolated):
         self.a_lab_that_is_up(plain, [lab.SOURCE_HOST])
         self.assertEqual(lab.source_prefix(video=True), lab.source_prefix())
 
+    def test_a_rate_cap_changes_the_netem_in_place(self):
+        # Block 4: deleting and re-adding the netem dropped the packets in
+        # flight at each cap; set_net_rate changes the root netem in place.
+        calls = []
+
+        def run_in(name, argv, check=True, text_input=None):
+            calls.append(argv)
+            if argv[:3] == ["tc", "qdisc", "show"]:
+                return ("qdisc netem 1: root limit 50000 delay 1ms rate 147Mbit"
+                        if any("147000kbit" in " ".join(c) for c in calls[-2:]) else
+                        "qdisc netem 1: root limit 50000 delay 1ms")
+            return ""
+        lab.save("links.json", {"lon-dist-a": 3})
+        with mock.patch.object(lab, "run_in", run_in):
+            lab.set_net_rate("lon-dist-a", "pub", 147000)
+            lab.set_net_rate("lon-dist-a", "pub", None)
+        changes = [c for c in calls if c[:3] == ["tc", "qdisc", "change"]]
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(changes[0][-2:], ["rate", "147000kbit"])
+        self.assertEqual(changes[1][-2:], ["rate", "0bit"])
+        self.assertFalse(any("del" in c for c in calls))
+
     def test_own_low_keeps_the_first_cpus_for_the_lab_s_drivers(self):
         # Lead, 26 Nov: other sessions' work is confined to CPUs 0-3 at
         # nice 19; with own_low=4 no node, probe, reader or sender is there.
