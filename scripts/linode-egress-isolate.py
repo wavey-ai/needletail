@@ -151,6 +151,8 @@ EXTRA_CELLS = (
     ("F4-c3-164", "F4", "mesh", "164", ("new", "tok", "syd"), 0),
     ("G-F4-burst3", "F4", "burst", "247", ("new", "tok", "syd"), 0),
     ("F4-c2-again", "F4", "mesh", "247", ("new", "tok"), 0),
+    ("G-F2-smooth4", "F2", "smooth", "247", ("new", "tok", "syd", "ams"), 0),
+    ("G-F2-burst4-p4", "F2", "burst", "247", ("new", "tok", "syd", "ams"), 4),
 )
 CELL_EXPECTED_S = 40 + LEAD_S + WINDOW_S + 25
 
