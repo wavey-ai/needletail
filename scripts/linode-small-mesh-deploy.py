@@ -653,13 +653,15 @@ DEFAULT_SETTINGS = {
     # late_primary_forwarders: --late-primary-forwarders (off: a forwarder's
     # promotion adds a long-haul full copy on a NIC near its limit),
     # relay_lease_warm_mb: --relay-lease-warm-mb, a forwarder's warm ring a
-    # repair-only lease child (12 MiB, 390 ms at 247; was 3 MB: ~9.6 MB
-    # more a repair-only child, within the soft memory budget: cmpd9's
-    # highest forwarder 1,949 of 3,973 MB). Forwarders must run the same
+    # repair-only lease child (16 MiB since latepromote b6c8cee, ~520 ms at
+    # 247; was 3 MB: ~13 MB more a repair-only child. The most a topo4k node
+    # has is about three (lon-dist-a/b: an edge's and two relays' repair),
+    # ~+40 MB, within the soft memory budget: cmpd9's highest forwarder
+    # 1,949 of 3,973 MB). Forwarders must run the same
     # build (an older one rejects RLDP). Rendered on every mesh service.
     "late_primary": True,
     "late_primary_forwarders": False,
-    "relay_lease_warm_mb": 12,
+    "relay_lease_warm_mb": 16,
     # CPU admission (av-mesh rm/cpuadmit, integration 6), rendered on every
     # mesh service so that the record shows it: --cpu-admit (on), the term
     # full at --cpu-admit-cpus-full-percent 80 of the node's CPUs (softirq

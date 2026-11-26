@@ -120,7 +120,7 @@ class Defaults(merged.Base):
                 self.assertEqual(merged.value_of(args[name], "--late-primary"), "true", name)
                 self.assertEqual(merged.value_of(args[name], "--late-primary-forwarders"),
                                  "false", name)
-                self.assertEqual(merged.value_of(args[name], "--relay-lease-warm-mb"), "12", name)
+                self.assertEqual(merged.value_of(args[name], "--relay-lease-warm-mb"), "16", name)
         # The region limits are a setting.
         _state, raised = self.render(["max_public_egress_mbit=gb-lon=600,*=800"])
         for name in edges:
