@@ -529,7 +529,7 @@ class Egress(iso.Iso):
     def up(self) -> None:
         args = ["up", "--topology", iso.relative(self.topology_path), "--run-id", self.run_id,
                 "--watchdog-hours", f"{WATCHDOG_HOURS:g}",
-                "--collect-timeout-s", f"{COLLECT_TIMEOUT_S:g}", "--optional-sites", "sydney",
+                "--collect-timeout-s", f"{COLLECT_TIMEOUT_S:g}", "--optional-sites", "sydney,frankfurt",
                 "--separate-hosts", "--allow-egress-over",
                 "--budget-usd", f"{self.budget_usd:g}" if self.budget_usd is not None
                 else "<budget>"]
@@ -852,6 +852,13 @@ class Egress(iso.Iso):
                 self.record["best"] = best
                 self.runner.say(f"best setting of b and c: {best}")
                 self.save()
+            missing = [child for child in spec["children"]
+                       if SINKS[child] not in self.present()]
+            if missing and not self.runner.dry:
+                self.runner.say(f"{name} not run: {', '.join(missing)} not in the lab")
+                self.record["left_out"].append({"name": name, "missing": missing})
+                self.save()
+                continue
             self.try_cell(cell_item2(spec, best))
             if name == "R2-a-F4-c4-s0" and not self.runner.dry \
                     and self.stalls_of(name)[0] == 0:
