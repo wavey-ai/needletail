@@ -216,6 +216,23 @@ class SenderStart(unittest.TestCase):
             bench.lab.start_sources(1, video=False, audio=None, sender_start="fast")
 
 
+class FreshFeed(unittest.TestCase):
+    """A pass on a kept lab (--no-up) stops the last pass's 4K feed before
+    starting its own: the old one could run out mid-pass (26 Nov)."""
+
+    def test_the_running_feed_is_stopped_and_none_is_left_alone(self):
+        killed = []
+        with mock.patch.object(bench.lab, "load", return_value={"video": 4242}), \
+                mock.patch.object(bench.os, "killpg", lambda pid, sig: killed.append(pid)), \
+                mock.patch.object(bench.lab, "source_alive", return_value=False):
+            bench.stop_video_source()
+        self.assertEqual(killed, [4242])
+        with mock.patch.object(bench.lab, "load", return_value={}), \
+                mock.patch.object(bench.os, "killpg", lambda pid, sig: killed.append(pid)):
+            bench.stop_video_source()
+        self.assertEqual(killed, [4242])
+
+
 class HeldSessions(unittest.TestCase):
     """Integration 7 (cmpd9): held 4K viewers through sessions of the video
     sender, scored one session at a time from the client's per-session
@@ -882,8 +899,8 @@ class Video(unittest.TestCase):
             mock.patch.object(lab, "save", lambda name, value: None),
             mock.patch.object(lab, "Sampler", Sampler),
             mock.patch.object(lab, "start_sources",
-                              lambda seconds, video=True, audio=None, clip=None:
-                              started["sources"].append(str(clip))),
+                              lambda seconds, video=True, audio=None, clip=None,
+                              sender_start="probe": started["sources"].append(str(clip))),
         ]
         for patcher in patches:
             patcher.start()

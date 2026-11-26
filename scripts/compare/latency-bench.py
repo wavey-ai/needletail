@@ -605,6 +605,21 @@ def sender_start(args) -> str:
     return getattr(args, "sender_start", None) or "probe"
 
 
+def stop_video_source(wait_s: float = 5.0) -> None:
+    """Stop the lab's 4K video feed, if one runs (its process group), and
+    wait for it to end, so that start_sources starts a fresh one."""
+    pid = lab.load("sources.json").get("video")
+    if pid is None:
+        return
+    try:
+        os.killpg(int(pid), signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.time() + wait_s
+    while time.time() < deadline and lab.source_alive(pid):
+        time.sleep(0.1)
+
+
 def held_restarter(args, clip: pathlib.Path, began: float, record: list):
     """With --held-sessions N: stop the 4K video sender at each session's
     end, wait --held-gap-seconds and start it again (edge_lab's sources: the
@@ -2417,6 +2432,10 @@ def measure(args, steps: dict, out: pathlib.Path) -> tuple[dict, list[dict], int
     video = steps["video"]
     measured: dict = {}
     if video["source"] is not None:
+        # A pass on a kept lab (--no-up) starts its own feed: the last
+        # pass's may still run with less time left than this pass needs
+        # (it ran out mid-pass, 26 Nov: "stream 1 live" timed out).
+        stop_video_source()
         lab.start_sources(args.seconds + 120, video=True, audio=None,
                           clip=pathlib.Path(video["source"]["path"]),
                           sender_start=sender_start(args))
