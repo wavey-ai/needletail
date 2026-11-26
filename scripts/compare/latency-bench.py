@@ -270,6 +270,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "the contributor, the audio sender and the clients go on). Each "
                              "4K UDP viewer's sessions are scored one by one from its "
                              "per-session record (held-sessions.json, integration 7, cmpd9)")
+    parser.add_argument("--video-udp-entries", choices=("first", "spread"), default="first",
+                        help="the entry point each 4K UDP viewer asks: the site's first "
+                             "distributor for all (first, the default) or viewer i the i-th of "
+                             "the site's distributors and edges (spread: entries that share no "
+                             "state, as the referee's two viewers a region do; integration 7 "
+                             "placement step)")
+    parser.add_argument("--video-udp-stagger", type=float, default=0.0, metavar="S",
+                        help="4K UDP viewer i of a host starts i x S seconds after the first "
+                             "(a fresh session; its run ends with the others)")
     parser.add_argument("--held-gap-seconds", type=float, default=3.0,
                         help="with --held-sessions: the sender is stopped this long between "
                              "sessions (cmpd9: 3.4 s from a session's last part to the next's "
@@ -978,19 +987,37 @@ def video_commands(args, out: pathlib.Path) -> list[dict]:
                               "--label", f"{args.name}-{host}-4k", "--count", str(viewers["readers"]),
                               "--report", f"{stem}.report.json", "--frames", f"{stem}.frames.csv"]})
         for index in range(viewers["udp_clients"]):
-            items.append({"host": host, "site": site, "kind": "udp", "entry": entry,
-                          "report": str(out / f"{host}.4k.udp{index}.json"),
-                          "command": [
-                              args.udp_client, "--entry", lab.base_url(entry),
+            viewer_entry = udp_viewer_entry(args, site, index, entry)
+            delay = round(index * max(0.0, getattr(args, "video_udp_stagger", 0.0) or 0.0), 3)
+            command = [
+                              args.udp_client, "--entry", lab.base_url(viewer_entry),
                               "--stream", str(VIDEO_STREAM), "--tls-ca", lab.ca_file(),
                               "--server-name", lab.SERVER_NAME,
-                              "--duration-seconds", str(args.seconds),
+                              "--duration-seconds", str(max(1, int(args.seconds - delay))),
                               "--session", f"bench-{args.name}-{host}-udp-{index}",
                               # Each 4K part's arrival, bytes and publication
                               # time (wave 9 D: the loop points, the tail).
                               "--arrivals", str(out / f"{host}.4k.udp{index}.arrivals.csv"),
-                              *split(getattr(args, "video_udp_client_args", "") or "")]})
+                              *split(getattr(args, "video_udp_client_args", "") or "")]
+            if delay > 0:
+                # A later fresh session (the referee's --stagger-seconds).
+                command = ["sh", "-c", f"sleep {delay:g}; exec {shlex.join(command)}"]
+            items.append({"host": host, "site": site, "kind": "udp", "entry": viewer_entry,
+                          "delay_s": delay,
+                          "report": str(out / f"{host}.4k.udp{index}.json"),
+                          "command": command})
     return items
+
+
+def udp_viewer_entry(args, site: str, index: int, first: str) -> str:
+    """The entry a 4K UDP viewer asks: the site's first distributor, or with
+    --video-udp-entries spread viewer `index`'s own among the site's
+    distributors and edges (entries share no state: cmpd9 packed two
+    viewers asking two entries onto one edge)."""
+    if getattr(args, "video_udp_entries", "first") != "spread":
+        return first
+    entries = [*planned_nodes(args, "distributor", site), *planned_nodes(args, "edge", site)]
+    return entries[index % len(entries)] if entries else first
 
 
 def read_frames(path: pathlib.Path, since_us: int | None = None,

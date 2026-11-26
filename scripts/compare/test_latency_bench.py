@@ -131,6 +131,32 @@ class BusyReasks(unittest.TestCase):
         self.assertFalse([line for line in bench.load_lines(report) if "busy re-asks" in line])
 
 
+class ViewerPlacement(unittest.TestCase):
+    """Integration 7 placement step: each 4K UDP viewer through its own
+    entry (spread), the second a fresh session S seconds later."""
+
+    def test_spread_entries_and_a_stagger(self):
+        args = parse("--video-mbps", "247", "--video-udp-clients", "2", "--video-readers", "0",
+                     "--video-udp-entries", "spread", "--video-udp-stagger", "20", "--no-up",
+                     "--seconds", "100")
+        with mock.patch.object(bench.lab, "edges", return_value=["lon-edge-1", "lon-edge-2"]), \
+                mock.patch.object(bench.lab, "distributors", return_value=["lon-dist-a"]), \
+                mock.patch.object(bench, "reader_hosts", return_value=["lon-readers"]):
+            items = bench.video_commands(args, pathlib.Path("/x"))
+        udp = [item for item in items if item["kind"] == "udp"]
+        self.assertEqual([item["entry"] for item in udp], ["lon-dist-a", "lon-edge-1"])
+        self.assertEqual([item["delay_s"] for item in udp], [0, 20.0])
+        self.assertEqual(udp[1]["command"][:2], ["sh", "-c"])
+        self.assertIn("sleep 20; exec ", udp[1]["command"][2])
+        self.assertIn("--duration-seconds 80", udp[1]["command"][2])
+        first = parse("--video-mbps", "247", "--video-udp-clients", "2", "--no-up")
+        with mock.patch.object(bench.lab, "distributors", return_value=["lon-dist-a"]), \
+                mock.patch.object(bench, "reader_hosts", return_value=["lon-readers"]):
+            items = bench.video_commands(first, pathlib.Path("/x"))
+        self.assertEqual({item["entry"] for item in items if item["kind"] == "udp"},
+                         {"lon-dist-a"})
+
+
 class LoadProcesses(unittest.TestCase):
     """Integration 7 (cmpd9: the one load host saturated before any edge
     refused): each site's crowd over --load-processes processes (2 by
