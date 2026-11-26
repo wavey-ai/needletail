@@ -596,6 +596,9 @@ class Egress(iso.Iso):
                     "udp_sndbuf_errors", "mesh", "sink_p99_ms", "sink_max_ms", "sink_missing")}
                 entry["summary"]["dips"] = {key: (row.get("dips") or {}).get(key)
                                             for key in ("count", "longest_s", "deepest")}
+                entry["summary"]["stalls"] = {key: (row.get("stalls") or {}).get(key)
+                                              for key in ("count", "longest_s", "min_mbit",
+                                                          "backlog_max_mb", "requeues_per_s")}
                 (directory / "cell.json").write_text(json.dumps(entry, indent=1) + "\n")
                 self.runner.say(f"{name}: {json.dumps(entry['summary'], default=str)}")
             except Exception as error:  # noqa: BLE001 - recorded; the cell's data is kept

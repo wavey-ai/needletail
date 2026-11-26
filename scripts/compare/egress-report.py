@@ -116,6 +116,79 @@ def dips(series: list[tuple], fraction: float = DIP_FRACTION, minimum_s: int = D
             "list": listed}
 
 
+STALL_BACKLOG_BYTES = 64 << 20
+
+
+def seconds(samples: list[dict], interface: str = PUBLIC_IF) -> list[dict]:
+    """Per 1 s window: the interface's transmit Mbit/s, UdpSndbufErrors,
+    requeues and the largest qdisc backlog of the interface."""
+    out, begin, window = [], None, []
+    for item in samples:
+        if begin is None:
+            begin, window = item, [item]
+            continue
+        window.append(item)
+        if item["t"] - begin["t"] < 0.98:
+            continue
+        wall = item["t"] - begin["t"]
+        tx = ((item.get("net") or {}).get(interface) or [0])[0] - ((begin.get("net") or {}).get(interface) or [0])[0]
+
+        def qsum(entry, key, root_only=True):
+            return sum(q.get(key) or 0 for q in entry.get("qdisc") or []
+                       if q.get("dev") == interface and (q.get("root") or not root_only))
+        out.append({"t": item["t"], "mbit": tx * 8 / wall / 1e6,
+                    "sndbuf": ((item.get("udp") or [0])[0] - (begin.get("udp") or [0])[0]),
+                    "requeues": qsum(item, "requeues") - qsum(begin, "requeues"),
+                    "backlog": max(qsum(entry, "backlog", False) for entry in window)})
+        begin, window = item, [item]
+    return out
+
+
+def stalls(per_second: list[dict], expired: dict[int, int] | None = None) -> dict:
+    """Runs of seconds in which the send path was overrun: UdpSndbufErrors,
+    expired datagrams (1 s mesh samples, keyed by whole unix second) or the
+    interface's qdisc backlog past STALL_BACKLOG_BYTES. Count, longest (s),
+    the lowest 1 s rate inside one, the largest backlog."""
+    expired = expired or {}
+    runs, current = [], []
+    for row in per_second:
+        hit = (row["sndbuf"] > 0 or row["backlog"] >= STALL_BACKLOG_BYTES
+               or expired.get(int(row["t"]), 0) > 0)
+        if hit:
+            current.append(row)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return {"count": len(runs), "longest_s": max((len(run) for run in runs), default=0),
+            "min_mbit": round(min((row["mbit"] for run in runs for row in run), default=0), 0) if runs else None,
+            "backlog_max_mb": round(max((row["backlog"] for row in per_second), default=0) / 2**20, 1),
+            "requeues_per_s": round(statistics.median([row["requeues"] for row in per_second]), 0)
+            if per_second else None,
+            "list": [{"from": round(run[0]["t"] - 1, 1), "seconds": len(run),
+                      "min_mbit": round(min(row["mbit"] for row in run)),
+                      "backlog_mb": round(max(row["backlog"] for row in run) / 2**20, 1),
+                      "sndbuf": sum(row["sndbuf"] for row in run)} for run in runs]}
+
+
+def expired_per_second(path: pathlib.Path, start: float, end: float) -> dict[int, int]:
+    """child_send_defer.expired per whole unix second (1 s mesh samples)."""
+    points = []
+    if not pathlib.Path(path).is_file():
+        return {}
+    for line in pathlib.Path(path).read_text(errors="replace").splitlines():
+        head, _, body = line.partition(" ")
+        try:
+            at = float(head)
+            value = json.loads(body)["relay_session"]["fast_plane"]["child_send_defer"]["expired"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if start - 2 <= at <= end + 2:
+            points.append((at, value))
+    return {int(b[0]): b[1] - a[1] for a, b in zip(points, points[1:]) if b[1] > a[1]}
+
+
 def cpu_series(samples: list[dict], window_s: float = 1.0) -> list[dict]:
     """Per window: the busiest vCPU's busy %, its softirq %, and the worst
     steal % of any vCPU."""
@@ -286,6 +359,10 @@ def step_row(directory: pathlib.Path) -> dict:
         "public_p95": round(pct([r for _, r in public], 0.95), 1) if public else None,
         "vlan_median": round(statistics.median([r for _, r in vlan]), 1) if vlan else None,
         "vlan_p95": round(pct([r for _, r in vlan], 0.95), 1) if vlan else None,
+        "stalls": stalls(seconds(samples), expired_per_second(
+            directory / "samplers" / str(sender) / "compare-meshlocal.log", start, end)),
+        # The VLAN's own: its qdisc backlog (UdpSndbufErrors are the node's).
+        "vlan_stalls": stalls([{**row, "sndbuf": 0} for row in seconds(samples, VLAN_IF)]),
         "dips": dips(public), "vlan_dips": dips(vlan) if vlan and statistics.median(
             [r for _, r in vlan]) > 50 else None,
         "cpu_busiest_median": round(statistics.median([c["busiest"] for c in cpu]), 1) if cpu else None,
@@ -346,10 +423,11 @@ def fmt(value, digits=0) -> str:
 
 
 def markdown(table: list[dict]) -> str:
-    out = ["| cell | sender | children | pacing | public med/p95 | VLAN med | dips n / longest s / depth "
+    out = ["| cell | sender | children | pacing | public med/p95 | VLAN med | stalls n / longest s / "
+           "min Mbit/s / backlog max MB | dips n / longest s / depth "
            "| busiest core med/max, si, steal | qdisc drop/requeue | SndbufErr | would_block / "
            "deferred / expired | sink p99/max ms, missing |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for row in table:
         dip = row.get("dips") or {}
         mesh = row.get("mesh") or {}
@@ -358,7 +436,11 @@ def markdown(table: list[dict]) -> str:
             f"| {row['name']} | {row.get('sender')} ({row.get('plan')}) | "
             f"{'+'.join(row.get('children') or [])} | {row.get('pacing') or 0} | "
             f"{fmt(row.get('public_median'))}/{fmt(row.get('public_p95'))} | "
-            f"{fmt(row.get('vlan_median'))} | {dip.get('count', '-')} / {dip.get('longest_s', '-')} / "
+            f"{fmt(row.get('vlan_median'))} | {(row.get('stalls') or {}).get('count', '-')} / "
+            f"{(row.get('stalls') or {}).get('longest_s', '-')} / "
+            f"{fmt((row.get('stalls') or {}).get('min_mbit'))} / "
+            f"{fmt((row.get('stalls') or {}).get('backlog_max_mb'), 1)} | "
+            f"{dip.get('count', '-')} / {dip.get('longest_s', '-')} / "
             f"{fmt(dip.get('deepest'), 2)} | {fmt(row.get('cpu_busiest_median'))}/"
             f"{fmt(row.get('cpu_busiest_max'))}, {fmt(row.get('softirq_max'))}, "
             f"{fmt(row.get('steal_max'))} | {q.get('drops', '-')}/{q.get('requeues', '-')} | "
