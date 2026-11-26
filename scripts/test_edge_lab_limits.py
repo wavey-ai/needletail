@@ -931,6 +931,26 @@ class RealTime(Isolated):
         self.a_lab_that_is_up(plain, [lab.SOURCE_HOST])
         self.assertEqual(lab.source_prefix(video=True), lab.source_prefix())
 
+    def test_own_low_keeps_the_first_cpus_for_the_lab_s_drivers(self):
+        # Lead, 26 Nov: other sessions' work is confined to CPUs 0-3 at
+        # nice 19; with own_low=4 no node, probe, reader or sender is there.
+        names = [name for name, role, *_ in lab.NODES if role != "backbone"]
+        left = {"contrib-lon-b", "lon-dist-c", "new-dist-c", "lon-edge-3", "lon-edge-4",
+                "new-edge-3"}
+        sets = lab.own_cpu_sets(names, total=32, leave_out=left, low=4)
+        self.assertEqual(sets["_spare"], [0, 1, 2, 3])
+        self.assertEqual(sets["contrib-lon"], [4, 5])
+        owned = {cpu for name in names if isinstance(sets.get(name), list) for cpu in sets[name]}
+        self.assertFalse(owned & {0, 1, 2, 3})
+        self.assertFalse(set(sets["_rest"]) & {0, 1, 2, 3})
+        self.assertEqual(sets["_source"], [31])
+        self.assertEqual(lab.own_cpu_sets(names, total=32, leave_out=left)["contrib-lon"], [0, 1])
+        self.assertIn("spare", "\n".join(lab.layout_lines(sets)))
+        self.assertEqual(lab.layout_of(["own_cpus=1", "own_low=4",
+                                        "leave_out=" + ",".join(sorted(left))], 32)["_first"], 4)
+        with self.assertRaises(lab.LabError):
+            lab.own_cpu_sets(names, total=32, leave_out=set(), low=8)
+
     def test_a_node_setting_that_does_not_take_is_named(self):
         lab.save("sysctls.json", {"net.core.rmem_max": "134217728",
                                   "net.ipv4.udp_mem": "1 2 3"})

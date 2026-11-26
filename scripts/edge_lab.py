@@ -1175,32 +1175,41 @@ def leave_out_names(text: str | None) -> set[str]:
 
 
 def own_cpu_sets(names: list[str], total: int | None = None,
-                 leave_out: set[str] | None = None) -> dict:
+                 leave_out: set[str] | None = None, low: int = 0) -> dict:
     """The own-CPU layout (`up own_cpus=1`) of the nodes `names` on a host
     of `total` CPUs: each mesh node not left out OWN_CPUS CPUs from 0 in the
     order of NODES, the source host's sender the last CPU ("_source"), the
     CPUs between them "_rest". LabError, with what to leave out, when it
-    does not fit: OWN_REST_MIN CPUs beyond the nodes'."""
+    does not fit: OWN_REST_MIN CPUs beyond the nodes'. `low` (`up
+    own_low=N`): the host's first N CPUs are kept for the lab's own drivers
+    and samplers ("_spare"; nothing of the lab's is pinned there) and the
+    nodes start at CPU N, so that other sessions' work confined to the low
+    CPUs (nice 19 on 0-3, the lead's rule of 26 Nov) meets no node."""
     total = total or os.cpu_count() or 1
+    if low < 0 or low >= total:
+        raise LabError(f"own_low={low}: 0 to {total - 1}")
     leave_out = set(OWN_DEFAULT_LEFT_OUT if leave_out is None else leave_out)
     nodes = [name for name, role, *_ in NODES
              if name in names and name not in leave_out and role not in ("backbone", "load")]
-    need = OWN_CPUS * len(nodes) + OWN_REST_MIN
+    need = OWN_CPUS * len(nodes) + OWN_REST_MIN + low
     if need > total:
         short = need - total
         spare = [name for name, role, *_ in reversed(NODES)
                  if name in nodes and role == "edge"][:max(1, -(-short // OWN_CPUS))]
-        raise LabError(f"own_cpus=1: {len(nodes)} nodes take {OWN_CPUS * len(nodes)} CPUs and "
+        raise LabError(f"own_cpus=1: {len(nodes)} nodes take {OWN_CPUS * len(nodes)} CPUs, "
+                       f"own_low {low} and "
                        f"the sender, the probes and the tools {OWN_REST_MIN} more: {need} of the "
                        f"host's {total}. Leave {-(-short // OWN_CPUS)} node(s) out, for example "
                        f"leave_out={','.join(sorted(leave_out | set(spare)))}")
-    out = {"_first": 0, "_total": total, "_own": True, "_left_out": sorted(leave_out),
-           "_next": OWN_CPUS * len(nodes)}
+    out = {"_first": low, "_total": total, "_own": True, "_left_out": sorted(leave_out),
+           "_next": low + OWN_CPUS * len(nodes)}
     for index, name in enumerate(nodes):
-        out[name] = [OWN_CPUS * index + offset for offset in range(OWN_CPUS)]
+        out[name] = [low + OWN_CPUS * index + offset for offset in range(OWN_CPUS)]
     out["_source"] = [total - 1]
     out[SOURCE_HOST] = [total - 1]
-    out["_rest"] = list(range(OWN_CPUS * len(nodes), total - 1))
+    out["_rest"] = list(range(low + OWN_CPUS * len(nodes), total - 1))
+    if low:
+        out["_spare"] = list(range(low))
     return out
 
 
@@ -1215,6 +1224,9 @@ def layout_lines(sets: dict) -> list[str]:
               f"{'probes':<16} cpus {cpu_ranges(roles.get('probes', []))}",
               f"{'tools':<16} cpus {cpu_ranges(roles.get('tools', []))} (the change's command, "
               "the crowd, the readers, the lab's own commands)"]
+    if sets.get("_spare"):
+        lines.append(f"{'spare':<16} cpus {cpu_ranges(sets['_spare'])} (own_low: the lab's drivers "
+                     "and samplers; no node or client)")
     if sets.get("_left_out"):
         lines.append(f"left out: {', '.join(sets['_left_out'])}")
     return lines
@@ -1226,10 +1238,13 @@ def layout_of(overrides: list[str], total: int | None = None) -> dict:
     own = rt = False
     first = cpus = None
     leave_out = None
+    low = 0
     for item in overrides:
         key, _, value = item.partition("=")
         if key == "own_cpus":
             own = switch(key, value)
+        elif key == "own_low":
+            low = int(value)
         elif key == "leave_out":
             leave_out = leave_out_names(value)
         elif key == "node_cpus":
@@ -1240,7 +1255,7 @@ def layout_of(overrides: list[str], total: int | None = None) -> dict:
             rt = value in ("1", "pin")
     if own:
         sets = own_cpu_sets([name for name, role, *_ in NODES if role != "backbone"], total,
-                            leave_out)
+                            leave_out, low)
         if rt:
             sets["_per_node"] = RT_CPUS
         return sets
@@ -2491,12 +2506,18 @@ def up(overrides: list[str], start: bool = True) -> dict:
     first_cpu = None
     cpus = os.environ.get("NEEDLETAIL_EDGE_LAB_CPUS") or None
     take = overlap = realtime = layout = own = tier = False
+    own_low = 0
     leave_out = None
     for item in overrides:
         key, _, value = item.partition("=")
         if key == "own_cpus":
             # A lab setting: the own-CPU layout of the whole host.
             own = switch(key, value)
+            continue
+        if key == "own_low":
+            # A lab setting: own_cpus=1 with the host's first N CPUs kept
+            # for the lab's own drivers (other sessions' nice-19 work).
+            own_low = int(value)
             continue
         if key == "relay_tier":
             # A lab setting: London's long-haul relay tier (topo4k).
@@ -2545,7 +2566,7 @@ def up(overrides: list[str], start: bool = True) -> dict:
             if "b" not in sources:
                 raise LabError(f"{item}: this lab has one build set; set b needs "
                                "NEEDLETAIL_AV_MESH_BIN_NEXT or NEEDLETAIL_AV_CONTRIB_BIN_NEXT")
-            if key[2:] in ("node_cpus", "cpus", "take", "cpus_overlap", "slots", "rt", "own_cpus",
+            if key[2:] in ("node_cpus", "cpus", "take", "cpus_overlap", "slots", "rt", "own_cpus", "own_low", "relay_tier",
                            "leave_out") \
                     or key[2:].startswith(("limit.", "b.")):
                 raise LabError(f"{item}: {key[2:].split('.')[0]} is the lab's, not a build "
@@ -2558,6 +2579,8 @@ def up(overrides: list[str], start: bool = True) -> dict:
     if first_cpu is not None and cpus is not None:
         raise LabError(f"node_cpus={first_cpu} is the layout of one lab on the whole host and "
                        f"cpus={cpus} that of a lab in a range: give one")
+    if own_low and not own:
+        raise LabError("own_low= is a setting of the own-CPU layout: give it with own_cpus=1")
     if own and (first_cpu is not None or cpus is not None):
         raise LabError("own_cpus=1 is the layout of one lab on the whole host: give it without "
                        "node_cpus= or cpus= (and NEEDLETAIL_EDGE_LAB_CPUS unset)")
@@ -2575,7 +2598,7 @@ def up(overrides: list[str], start: bool = True) -> dict:
     # reader hosts are pinned to what is left (node_cpu_sets).
     if own:
         sets = own_cpu_sets([name for name, role, *_ in NODES if role != "backbone"],
-                            leave_out=leave_out)
+                            leave_out=leave_out, low=own_low)
         if layout:
             sets["_per_node"] = RT_CPUS
     else:
