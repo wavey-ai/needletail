@@ -662,6 +662,13 @@ DEFAULT_SETTINGS = {
     "late_primary": True,
     "late_primary_forwarders": False,
     "relay_lease_warm_mb": 16,
+    # client_udp_catchup_rate_permille: an edge's --client-udp-catchup-rate-
+    # permille (rm/smooth a1f303f): a large part a client is behind on (a new
+    # or moved viewer's backlog, a NACKed part) leaves at no more than this
+    # many thousandths of the stream's rate (3,000: a fast-lane viewer's
+    # backlog at 2 x, cleared in half its length; 0: at once). Rendered on
+    # every edge, explicitly, so that the record shows it.
+    "client_udp_catchup_rate_permille": 3000,
     # CPU admission (av-mesh rm/cpuadmit, integration 6), rendered on every
     # mesh service so that the record shows it: --cpu-admit (on), the term
     # full at --cpu-admit-cpus-full-percent 80 of the node's CPUs (softirq
@@ -3169,7 +3176,8 @@ def send_path_args(node: dict, settings: dict) -> list[str]:
         out += ["--relay-lease-warm-mb",
                 str(whole(settings["relay_lease_warm_mb"], "relay_lease_warm_mb"))]
     if node.get("role") == "edge":
-        for key in ("heavy_budget_percent", "heavy_reserve_permille_per_cpu"):
+        for key in ("heavy_budget_percent", "heavy_reserve_permille_per_cpu",
+                    "client_udp_catchup_rate_permille"):
             value = settings.get(key)
             if value is not None:
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:

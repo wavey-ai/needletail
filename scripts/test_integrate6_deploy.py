@@ -107,11 +107,15 @@ class Defaults(merged.Base):
             self.assertEqual(merged.value_of(args[name], "--heavy-budget-percent"), "85", name)
             self.assertEqual(merged.value_of(args[name], "--heavy-reserve-permille-per-cpu"),
                              "0", name)
+            # rm/smooth a1f303f: a viewer's backlog paced at 3 x the stream's rate, explicit.
+            self.assertEqual(merged.value_of(args[name], "--client-udp-catchup-rate-permille"),
+                             "3000", name)
         self.assertTrue(any(state["nodes"][name]["region"] == "gb-lon" for name in edges))
         self.assertTrue(any(state["nodes"][name]["region"] != "gb-lon" for name in edges))
         for name, node in state["nodes"].items():
             if node["role"] != "edge" and name in args:
                 self.assertNotIn("--heavy-egress-max-mbps", args[name], name)
+                self.assertNotIn("--client-udp-catchup-rate-permille", args[name], name)
         _state, given = self.render(["heavy_egress_max_mbps=640"])
         self.assertEqual(merged.value_of(given[edges[0]], "--heavy-egress-max-mbps"), "640")
         # rm/latepromote (integration 7), on every mesh service.
