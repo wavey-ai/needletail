@@ -114,6 +114,13 @@ class Defaults(merged.Base):
                 self.assertNotIn("--heavy-egress-max-mbps", args[name], name)
         _state, given = self.render(["heavy_egress_max_mbps=640"])
         self.assertEqual(merged.value_of(given[edges[0]], "--heavy-egress-max-mbps"), "640")
+        # rm/latepromote (integration 7), on every mesh service.
+        for name, node in state["nodes"].items():
+            if node["role"] in ("edge", "distributor") and name in args:
+                self.assertEqual(merged.value_of(args[name], "--late-primary"), "true", name)
+                self.assertEqual(merged.value_of(args[name], "--late-primary-forwarders"),
+                                 "false", name)
+                self.assertEqual(merged.value_of(args[name], "--relay-lease-warm-mb"), "12", name)
         # The region limits are a setting.
         _state, raised = self.render(["max_public_egress_mbit=gb-lon=600,*=800"])
         for name in edges:

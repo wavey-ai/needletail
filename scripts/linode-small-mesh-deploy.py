@@ -624,6 +624,21 @@ DEFAULT_SETTINGS = {
     "heavy_egress_max_mbps": "plan",
     "heavy_budget_percent": 85,
     "heavy_reserve_permille_per_cpu": 0,
+    # Late-primary promotion (av-mesh rm/latepromote, integration 7, cmpd9:
+    # each far edge had one 4K chain and a first-hop dip spoiled it): a node
+    # leaves a primary parent whose newest source part trails the
+    # secondary's (> 80 ms for 150 ms), make-before-break (RLF1 promote,
+    # RLDP demote). late_primary: --late-primary (on; edges act),
+    # late_primary_forwarders: --late-primary-forwarders (off: a forwarder's
+    # promotion adds a long-haul full copy on a NIC near its limit),
+    # relay_lease_warm_mb: --relay-lease-warm-mb, a forwarder's warm ring a
+    # repair-only lease child (12 MiB, 390 ms at 247; was 3 MB: ~9.6 MB
+    # more a repair-only child, within the soft memory budget: cmpd9's
+    # highest forwarder 1,949 of 3,973 MB). Forwarders must run the same
+    # build (an older one rejects RLDP). Rendered on every mesh service.
+    "late_primary": True,
+    "late_primary_forwarders": False,
+    "relay_lease_warm_mb": 12,
     # CPU admission (av-mesh rm/cpuadmit, integration 6), rendered on every
     # mesh service so that the record shows it: --cpu-admit (on), the term
     # full at --cpu-admit-cpus-full-percent 80 of the node's CPUs (softirq
@@ -2992,6 +3007,12 @@ def send_path_args(node: dict, settings: dict) -> list[str]:
                 out += ["--heavy-egress-max-mbps", str(int(limit))]
         else:
             out += ["--heavy-egress-max-mbps", str(whole(cap, "heavy_egress_max_mbps"))]
+    for key in ("late_primary", "late_primary_forwarders"):
+        if settings.get(key) is not None:
+            out += ["--" + key.replace("_", "-"), flag(bool(settings[key]))]
+    if settings.get("relay_lease_warm_mb") is not None:
+        out += ["--relay-lease-warm-mb",
+                str(whole(settings["relay_lease_warm_mb"], "relay_lease_warm_mb"))]
     if node.get("role") == "edge":
         for key in ("heavy_budget_percent", "heavy_reserve_permille_per_cpu"):
             value = settings.get(key)
@@ -7774,7 +7795,7 @@ def fast_plane_repair():
     if not isinstance(plane, dict):
         return None
     return {key: plane[key] for key in ("part_repair", "decode_pool", "parent_lanes",
-                                        *FAST_FIELDS) if key in plane}
+                                        "lease_children", *FAST_FIELDS) if key in plane}
 
 
 def fast_lane():
@@ -7910,7 +7931,8 @@ with open(out, "a", buffering=1) as sink:
                                         context=context) as answer:
                 document = json.load(answer)
             row["memory"] = document.get("memory")
-            for key in ("pulls", "send_defer", "relay_answers", "cpu_admit", "heavy"):
+            for key in ("pulls", "send_defer", "relay_answers", "cpu_admit", "heavy",
+                        "late_primary"):
                 if document.get(key) is not None:
                     row[key] = document[key]
             row["streams"] = [{key: item.get(key) for key in

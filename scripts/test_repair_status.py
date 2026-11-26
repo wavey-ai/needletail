@@ -266,7 +266,7 @@ class SendSide(unittest.TestCase):
     def test_the_sampler_keeps_the_send_side_and_the_interfaces(self):
         sampler = deploy.MEMORY_SAMPLER
         for text in ('row["fast_lane"] = fast_lane()', 'row["net"] = net_bytes()',
-                     '"/api/assignment"', '("pulls", "send_defer", "relay_answers", "cpu_admit", "heavy")',
+                     '"/api/assignment"', '"pulls", "send_defer", "relay_answers", "cpu_admit", "heavy",\n                        "late_primary"',
                      '"/proc/net/dev"'):
             self.assertIn(text, sampler)
         namespace: dict = {}
@@ -321,7 +321,8 @@ class Sampler(unittest.TestCase):
         self.assertEqual(sorted(metrics), sorted(deploy.CONTRIB_REPAIR_METRICS))
         for text in ('"/api/mesh/local"', '"part_repair", "decode_pool", "parent_lanes"',
                      '"/metrics"',
-                     'row["fast_plane"]', 'row["contrib_repair"]', 'row["memory"]'):
+                     'row["fast_plane"]', 'row["contrib_repair"]', 'row["memory"]',
+                     '"lease_children"', '"late_primary"'):
             self.assertIn(text, sampler)
         contrib = deploy.memory_sampler_start_script({"role": "contributor"}, "T", 1.0)
         self.assertIn(" 1.0 contributor ", contrib)
