@@ -594,6 +594,13 @@ DEFAULT_SETTINGS = {
     "plan_edge_viewers": None,
     "max_heavy_egress_mbit": None,
     "max_public_egress_mbit": None,
+    # topo4k (egress-iso.md): a node whose job is long haul (every role but
+    # an edge) is judged by max_long_haul_egress_mbit ({region: Mbit/s};
+    # None: 550 in gb-lon, 750 elsewhere), an edge's viewers by
+    # max_public_egress_mbit (500 in gb-lon), and every node's VLAN egress by
+    # max_vlan_egress_mbit (None: 1,000, provisional: one clean test).
+    "max_long_haul_egress_mbit": None,
+    "max_vlan_egress_mbit": None,
     # The send path (av-mesh send240, integration 6), rendered on every mesh
     # service so that the lab's record shows them:
     # - send_defer_ms, send_defer_mb: --send-defer-ms (200, the binary's
@@ -620,6 +627,20 @@ DEFAULT_SETTINGS = {
     "send_defer_mb": "auto",
     "send_pacing": 0,
     "send_pacing_floor_mbit": None,
+    # The contributor's smooth sender (av-contrib rm/smooth): each large
+    # part (more than video_smooth_min_datagrams) leaves both first-hop
+    # lanes evenly over video_smooth_fraction of its duration, a slice every
+    # video_smooth_tick_us (--relay-video-smooth-fraction, -min-datagrams,
+    # -tick-us; 0 is the old pushed send). None renders nothing (the
+    # binary's default); a value is rendered whatever the binary, so the
+    # flags probe refuses one without the flag.
+    "video_smooth_fraction": None,
+    "video_smooth_min_datagrams": None,
+    "video_smooth_tick_us": None,
+    # The forwarder that the merged topology's first forwarders are ordered
+    # by: the site-rank-0 children of every site take it as their primary
+    # (None: the first by name). One of the contributor site's first two.
+    "first_forwarder": None,
     "edge_pull_budget_mbit": 48,
     "heavy_egress_max_mbps": "plan",
     "heavy_budget_percent": 85,
@@ -1180,6 +1201,8 @@ def check_settings(settings: dict) -> None:
     part_plan(settings)
     standby_edges(settings)
     standby_distributors(settings)
+    send_pacing_of(settings)
+    smooth_args(settings)
     repair_switches(settings)
     if settings.get("client_udp_max_subscribers") is not None:
         whole(settings["client_udp_max_subscribers"], "client_udp_max_subscribers")
@@ -1477,15 +1500,50 @@ def class_plan(settings: dict) -> dict:
         raise ValueError(f"host_qdisc {qdisc!r} is not one of {', '.join(HOST_QDISCS)}")
     plan["host_qdisc"] = "none" if baseline else qdisc
     plan["send_pacing"] = send_pacing_of(settings)
-    if plan["host_qdisc"] == "none" and plan["send_pacing"] > 0:
+    if plan["send_pacing"] > 0:
+        # av-mesh paces by departure times, which only a root fq (or mq of
+        # fq) keeps: under the prio root nothing is paced (ee8c0ac reports
+        # qdisc_paces false), so pacing takes the root fq, prio's audio
+        # band included.
         plan["host_qdisc"] = PACING_QDISC
     return plan
 
 
-def send_pacing_of(settings: dict) -> int:
-    """send_pacing as a whole number (0: off)."""
+def send_pacing_of(settings: dict) -> float:
+    """send_pacing as a number of 0 or more (0: off; 1.3 is av-mesh's
+    suggested factor)."""
     value = settings.get("send_pacing")
-    return 0 if value in (None, False) else whole(value, "send_pacing")
+    if value in (None, False):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"send_pacing {value!r} is not a number") from None
+    if number < 0 or number != number or number > 100:
+        raise ValueError(f"send_pacing {value!r} is not between 0 and 100")
+    return int(number) if number == int(number) else number
+
+
+def number_text(value) -> str:
+    """A setting's number as a flag takes it: 4, 1.3, 0.8 (never 1.3000001)."""
+    number = float(value)
+    return str(int(number)) if number == int(number) else format(number, "g")
+
+
+def smooth_args(settings: dict) -> list[str]:
+    """The contributor's smooth sender's flags, each given explicitly."""
+    out = []
+    fraction = settings.get("video_smooth_fraction")
+    if fraction is not None:
+        number = float(fraction)
+        if not 0 <= number <= 1:
+            raise ValueError(f"video_smooth_fraction {fraction!r} is not between 0 and 1")
+        out += ["--relay-video-smooth-fraction", number_text(number)]
+    for key, flag_name in (("video_smooth_min_datagrams", "--relay-video-smooth-min-datagrams"),
+                           ("video_smooth_tick_us", "--relay-video-smooth-tick-us")):
+        if settings.get(key) is not None:
+            out += [flag_name, str(whole(settings[key], key))]
+    return out
 
 
 def node_vcpus(node: dict) -> int | None:
@@ -1592,7 +1650,18 @@ def load_settings(overrides: list[str], lab_run_id: str | None = None) -> dict:
     owner = saved.pop("lab_run_id", None)
     if lab_run_id is not None and SETTINGS_FILE.is_file():
         lab_file_refused(SETTINGS_FILE, owner, lab_run_id)
-    settings, dropped = merge_settings(saved, parse_overrides(overrides))
+    given = parse_overrides(overrides)
+    if lab_run_id is not None and not SETTINGS_FILE.is_file():
+        # A lab's first settings: its topology's deploy defaults
+        # (`deploy_settings`), under this run's --set; saved with the rest,
+        # so a later --set changes them as any other setting.
+        defaults = topology_deploy_settings()
+        if defaults:
+            print("settings: the topology's deploy defaults: "
+                  + ", ".join(f"{key}={json.dumps(value)}" for key, value in sorted(
+                      defaults.items())), file=sys.stderr)
+            given = {**defaults, **given}
+    settings, dropped = merge_settings(saved, given)
     if dropped:
         print("settings: dropped the saved version 1 part settings "
               + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))
@@ -1614,6 +1683,27 @@ def load_settings(overrides: list[str], lab_run_id: str | None = None) -> dict:
                           for key, value in changed.items()), file=sys.stderr)
     save_settings(settings, lab_run_id or owner)
     return settings
+
+
+def topology_deploy_settings(state: dict | None = None) -> dict:
+    """The lab topology's `deploy_settings` ({setting: value}, each a
+    setting of DEFAULT_SETTINGS), or {} when the lab or its file has none."""
+    if state is None:
+        try:
+            state = common.load_state()
+        except (OSError, ValueError, SystemExit):
+            return {}
+    path = pathlib.Path((state or {}).get("topology_file") or "")
+    try:
+        topology = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+    defaults = topology.get("deploy_settings") or {}
+    unknown = sorted(key for key in defaults if key not in DEFAULT_SETTINGS)
+    if unknown:
+        sys.exit(f"settings: the topology {path.name} gives deploy_settings that are not "
+                 f"settings: {', '.join(unknown)}")
+    return dict(defaults)
 
 
 def save_settings(settings: dict, lab_run_id: str | None) -> None:
@@ -1888,23 +1978,81 @@ def relay_tree(state: dict, settings: dict) -> dict:
                     for index, node in enumerate(distributors)]
         return {"mode": mode, "contrib": contrib, "standby": standby,
                 "first": [primary, secondary], "children": children, "unused": []}
-    local = [node for node in distributors if node["site"] == contrib["site"]]
+    # A distributor with declared parents (`relay_parents`, a relay tier:
+    # topology-4k-lk2's London long-haul relays and the far forwarders they
+    # feed) or one marked `long_haul` is never a first forwarder.
+    local = [node for node in distributors if node["site"] == contrib["site"]
+             and not node.get("relay_parents") and not node.get("long_haul")]
     if len(local) < 2:
         sys.exit(f"the merged topology needs two distributors at the contributor's site "
                  f"{contrib['site']} (its first forwarders); found {len(local)}. "
                  "Use --set topology=legacy")
     first = local[:2]
+    chosen = settings.get("first_forwarder")
+    if chosen:
+        names = [node["name"] for node in first]
+        if chosen not in names:
+            sys.exit(f"first_forwarder {chosen}: not one of the first forwarders "
+                     f"{', '.join(names)}")
+        first = sorted(first, key=lambda node: node["name"] != chosen)
     others = [node for node in distributors if node not in first]
+    by_name = {node["name"]: node for node in distributors}
     children = []
     by_site: dict[str, int] = {}
     for index, node in enumerate(sorted(others, key=lambda item: (item["site"], item["name"]))):
         rank = by_site.get(node["site"], 0)
         by_site[node["site"]] = rank + 1
-        primary, secondary = first if rank % 2 == 0 else first[::-1]
+        declared = node.get("relay_parents")
+        if declared:
+            primary, secondary = declared_parents(node, by_name, first)
+        else:
+            primary, secondary = first if rank % 2 == 0 else first[::-1]
         children.append({"node": node, "primary": primary, "secondary": secondary,
                          "index": index})
+    levels = relay_levels(children, first)
+    for child in children:
+        child["level"] = levels[child["node"]["name"]]
     return {"mode": mode, "contrib": contrib, "standby": standby, "first": first,
             "children": children, "unused": common.nodes_by_role(state, "backbone")}
+
+
+def declared_parents(node: dict, by_name: dict[str, dict],
+                     first: list[dict]) -> tuple[dict, dict]:
+    """A distributor's declared relay parents (`relay_parents`: [primary,
+    secondary], names of other distributors of the lab, not autoscale
+    slots), checked; exits on a name that is none."""
+    declared = node.get("relay_parents")
+    if (not isinstance(declared, list) or len(declared) != 2
+            or len(set(declared)) != 2 or node["name"] in declared):
+        sys.exit(f"{node['name']}: relay_parents {declared!r} must name two other distributors "
+                 "[primary, secondary]")
+    found = [by_name.get(name) for name in declared]
+    missing = [name for name, parent in zip(declared, found) if parent is None]
+    if missing:
+        sys.exit(f"{node['name']}: relay_parents {', '.join(missing)} is not a distributor of "
+                 "the lab (an autoscale slot never is a compiled parent)")
+    return found[0], found[1]
+
+
+def relay_levels(children: list[dict], first: list[dict]) -> dict[str, int]:
+    """Each compiled child's level: one below its deeper parent (the first
+    forwarders are level 1). Exits on a cycle of declared parents."""
+    levels = {node["name"]: 1 for node in first}
+    parents = {child["node"]["name"]: (child["primary"]["name"], child["secondary"]["name"])
+               for child in children}
+
+    def level(name: str, seen: tuple = ()) -> int:
+        if name in levels:
+            return levels[name]
+        if name in seen or name not in parents:
+            sys.exit(f"relay_parents: {' -> '.join((*seen, name))} is a cycle or reaches a "
+                     "node that is not fed")
+        levels[name] = 1 + max(level(parent, (*seen, name)) for parent in parents[name])
+        return levels[name]
+
+    for name in parents:
+        level(name)
+    return levels
 
 
 def check_edge_fanout(state: dict, settings: dict) -> None:
@@ -2008,7 +2156,7 @@ def build_program(state: dict, settings: dict, routes: dict) -> dict:
         # Legacy: a distributor is a leaf of the DAG. Merged: a regional
         # relay, which a later level (or the lease children of item 5) can
         # forward from.
-        topology_nodes.append({"node_id": node_id, "level": 2,
+        topology_nodes.append({"node_id": node_id, "level": child.get("level", 2),
                                "role": "regional_relay" if merged else "playback_edge",
                                "failure_domain": domain(node)})
         if domain(primary) == domain(secondary):
@@ -2505,11 +2653,15 @@ def mesh_peer_nodes(node: dict, settings: dict, state: dict) -> list[dict]:
     other: the slot subscribes at them for its children's leases (AM 12).
     The roster: edges and distributors held out, and autoscale slots not
     created yet, are peers that are down until they start."""
+    if node.get("long_haul"):
+        # A long-haul relay (topology-4k-lk2) feeds far forwarders only: no
+        # edge of its site takes it as a cache-mesh parent.
+        return []
     peer_role = "edge" if node["role"] == "distributor" else "distributor"
     every = sorted(roster(state).values(), key=lambda item: item["name"])
     peers = [peer for peer in every
              if peer["site"] == node["site"] and peer["role"] == peer_role
-             and peer.get("vlan_ipv4")]
+             and peer.get("vlan_ipv4") and not peer.get("long_haul")]
     if node["role"] == "distributor" and settings.get("forwarder_slot_feeds_edges"):
         slots = slot_names(state)
         site_forwarders = [peer for peer in every
@@ -2693,6 +2845,7 @@ def contributor_args(service: dict, settings: dict, node: dict | None = None) ->
     args += yield_to(extra, contributor_class_args(node or {}, class_plan(settings)))
     args += yield_to(extra, wave7_args(args, settings))
     args += yield_to(extra, part_repair_args(args, settings))
+    args += yield_to(extra, smooth_args(settings))
     return args + extra
 
 
@@ -2978,7 +3131,7 @@ def send_path_args(node: dict, settings: dict) -> list[str]:
         out += ["--send-defer-mb",
                 "auto" if value == "auto" else str(whole(value, "send_defer_mb"))]
     if settings.get("send_pacing") is not None:
-        out += ["--send-pacing", str(send_pacing_of(settings))]
+        out += ["--send-pacing", number_text(send_pacing_of(settings))]
     if settings.get("send_pacing_floor_mbit") is not None:
         out += ["--send-pacing-floor-mbit",
                 str(whole(settings["send_pacing_floor_mbit"], "send_pacing_floor_mbit"))]
@@ -3416,11 +3569,15 @@ def check_merged(state: dict, rendered: dict[str, dict]) -> None:
     it is sent from, on the port it is sent to (the contributor on its
     primary lane, the standby on its secondary lane); no backbone relay
     runs; every other distributor takes its two parents among the first
-    forwarders. An edge takes relay parents only on the fast plane, from
+    forwarders, or the two its topology declares (`relay_parents`). An edge takes relay parents only on the fast plane, from
     the distributors of its own site (check_fast_plane checks those). An
     extra argument of a role can break it."""
     problems = []
     by_id = {relay_node_id(node): node for node in state["nodes"].values()}
+    # A distributor with declared parents (a relay tier) takes exactly those.
+    planned = {name: [relay_node_id(state["nodes"][parent]) if parent in state["nodes"]
+                      else parent for parent in node["relay_parents"]]
+               for name, node in state["nodes"].items() if node.get("relay_parents")}
     first: list = []
     for contrib in common.contributors(state):
         who = f"the contributor {contrib['name']}"
@@ -3478,8 +3635,13 @@ def check_merged(state: dict, rendered: dict[str, dict]) -> None:
         elif node["role"] == "distributor" and relay_node_id(node) not in first:
             parents = [flag_value(args, "--relay-primary-id"),
                        flag_value(args, "--relay-secondary-id")]
-            if None in parents or set(parents) != set(first):
-                problems.append(f"{name}: parents {parents}, not the first forwarders {first}")
+            wanted = planned.get(name)
+            if wanted is None:
+                if None in parents or set(parents) != set(first):
+                    problems.append(f"{name}: parents {parents}, not the first forwarders "
+                                    f"{first}")
+            elif parents != wanted:
+                problems.append(f"{name}: parents {parents}, not its relay tree's {wanted}")
     if problems:
         raise ValueError("the merged topology is not rendered as it is compiled: "
                          + "; ".join(problems))
@@ -3641,7 +3803,8 @@ def fast_plane_feed(state: dict, plan: dict) -> dict:
     for site in sorted({node["site"] for node in common.nodes_by_role(every, "edge")}):
         parents = sorted((node for node in common.nodes_by_role(every, "distributor")
                           if node["site"] == site and node.get("vlan_ipv4")
-                          and node["name"] not in slots), key=by_name)[:2]
+                          and node["name"] not in slots and not node.get("long_haul")),
+                         key=by_name)[:2]
         if not parents:
             continue
         edges = sorted((node for node in common.nodes_by_role(every, "edge")

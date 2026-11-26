@@ -79,8 +79,8 @@ class Plan(unittest.TestCase):
     def test_cmpd8_s_first_hop_is_what_was_measured_and_is_refused(self):
         """cmpd8's lon-dist-b: three regions in full and three as repair, one
         London edge in full and one as repair: 4.8 x 247 = 1,186 Mbit/s
-        (measured about 1.15 Gbit/s), over London's 500 public-egress limit
-        (cmpd9-analysis.md: any plan size)."""
+        (measured about 1.15 Gbit/s), over London's long-haul public limit
+        (550 since topo4k: egress-iso.md; any plan size)."""
         planned = egress_plan.topology_plan(as_cmpd8(load(COMPARE_4K)))
         item = planned["nodes"]["lon-dist-b"]
         self.assertEqual(sorted(item["full"]), ["lon-edge-2", "new-dist-b", "syd-dist-b",
@@ -88,14 +88,15 @@ class Plan(unittest.TestCase):
         self.assertEqual(sorted(item["repair"]), ["lon-edge-1", "new-dist-a", "syd-dist-a",
                                                   "tok-dist-a"])
         self.assertAlmostEqual(item["mbit"], 1185.6)
-        self.assertEqual(item["limit"], 500)
-        self.assertEqual(item["limit_by"], "region gb-lon")
+        self.assertEqual(item["limit"], 550)
+        self.assertEqual(item["limit_by"], "long haul, region gb-lon")
         self.assertEqual(sorted(planned["over"]), list(LONDON_FIRST))
         refused = egress_plan.refusal(planned)
         # Public: three far regions in full and three as repair (889); the
         # London edges are fed over the VLAN.
         self.assertAlmostEqual(item["public_mbit"], 889.2)
-        self.assertIn("lon-dist-b (g6-dedicated-2, region gb-lon: public 889 > 500 Mbit/s", refused)
+        self.assertIn("lon-dist-b (g6-dedicated-2, long haul, region gb-lon: public 889 > 550 "
+                      "Mbit/s", refused)
         self.assertIn("--allow-egress-over", refused)
         # The regional forwarders and the edges (two heavy viewers) pass.
         self.assertAlmostEqual(planned["nodes"]["new-dist-a"]["mbit"], 296.4)
@@ -104,7 +105,8 @@ class Plan(unittest.TestCase):
 
     def test_the_4k_topologies_are_refused_on_london_s_first_hop_at_247(self):
         """cmpd9 (cmpd9-analysis.md section 1): a London node may send at most
-        500 Mbit/s whatever its plan, 750 elsewhere. The compare topology's
+        500 Mbit/s whatever its plan, 750 elsewhere (topo4k: 550 for a node
+        whose job is long haul, 500 for an edge's viewers). The compare topology's
         London first hop (g6-dedicated-4, 1,186 planned) and the proving
         topology's (g6-dedicated-8, 1,482) no longer fit and are refused
         until the topology changes (the lead's decision after the London
@@ -116,18 +118,18 @@ class Plan(unittest.TestCase):
             self.assertEqual(sorted(planned["over"]), list(LONDON_FIRST), path.name)
             for name in LONDON_FIRST:
                 self.assertEqual(planned["nodes"][name]["type"], kind)
-                self.assertEqual(planned["nodes"][name]["limit"], 500)
+                self.assertEqual(planned["nodes"][name]["limit"], 550)
             self.assertTrue(all(node["type"].startswith("g6-dedicated-")
                                 for node in topology["nodes"]), path.name)
         compare = egress_plan.topology_plan(load(COMPARE_4K))
         # London's edges: 2 viewers x 247 = 494 <= 500; New York's 494 <= 750.
         self.assertEqual(compare["nodes"]["lon-edge-1"]["limit"], 500)
         self.assertEqual(compare["nodes"]["new-edge-1"]["limit"], 750)
-        self.assertEqual(compare["nodes"]["new-edge-1"]["limit_by"], "region *")
+        self.assertEqual(compare["nodes"]["new-edge-1"]["limit_by"], "edge, region *")
         proving = egress_plan.topology_plan(load(PROVING))
         self.assertAlmostEqual(proving["nodes"]["lon-dist-a"]["mbit"], 1482.0)
         self.assertAlmostEqual(proving["nodes"]["new-dist-a"]["mbit"], 592.8)
-        raised = plan_with(load(PROVING), {"max_public_egress_mbit": "gb-lon=1500"})
+        raised = plan_with(load(PROVING), {"max_long_haul_egress_mbit": "gb-lon=1500"})
         self.assertEqual(raised["over"], [])
 
     def test_audio_labs_declare_their_rate(self):
@@ -155,8 +157,11 @@ class Plan(unittest.TestCase):
         # A per-plan limit below the region's wins; the region's below it wins.
         self.assertEqual(egress_plan.node_limit({"region": "us-east", "type": "g6-dedicated-2"},
                                                 settings), (500.0, "plan g6-dedicated-2"))
+        self.assertEqual(egress_plan.node_limit({"region": "gb-lon", "type": "g6-dedicated-4",
+                                                 "role": "edge"},
+                                                settings), (550.0, "edge, region gb-lon"))
         self.assertEqual(egress_plan.node_limit({"region": "gb-lon", "type": "g6-dedicated-4"},
-                                                settings), (550.0, "region gb-lon"))
+                                                settings), (550.0, "long haul, region gb-lon"))
         with self.assertRaises(ValueError):
             egress_plan.parse_regions("gb-lon")
         with self.assertRaises(ValueError):
@@ -298,7 +303,8 @@ class DeployPlan(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             deploy.egress_report(state, settings, refuse=True, allow=True)
             deploy.egress_report(state, settings, refuse=False)
-        self.assertIn("planned  1185.6 (public   889.2) /   500", out.getvalue())
+        self.assertIn("public   889.2 /   550  VLAN   296.4 /  1000 Mbit/s  <-- OVER",
+                      out.getvalue())
         self.assertIn("egress: planned heavy egress", err.getvalue())
 
     def test_the_topology_file_s_rate_and_a_setting_over_it(self):
@@ -306,12 +312,13 @@ class DeployPlan(unittest.TestCase):
         settings = dict(deploy.DEFAULT_SETTINGS)
         planned = deploy.lab_egress_plan(state, settings)
         self.assertEqual(planned["settings"]["plan_stream_mbit"], 247)
-        # cmpd9: London's first hop is over its 500 Mbit/s; a setting lifts it.
+        # cmpd9, topo4k: London's first hop is over its 550 Mbit/s of long
+        # haul; a setting lifts it.
         self.assertEqual(sorted(planned["over"]), list(LONDON_FIRST))
-        settings["max_public_egress_mbit"] = "gb-lon=1500"
+        settings["max_long_haul_egress_mbit"] = "gb-lon=1500"
         planned = deploy.lab_egress_plan(state, settings)
         self.assertEqual(planned["over"], [])
-        del settings["max_public_egress_mbit"]
+        del settings["max_long_haul_egress_mbit"]
         # Standby edges are planned (they can be started); slots are not.
         self.assertIn("lon-edge-4", planned["nodes"])
         self.assertNotIn("lon-edge-5", planned["nodes"])

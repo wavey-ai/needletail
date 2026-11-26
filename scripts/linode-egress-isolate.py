@@ -92,8 +92,10 @@ OUT = ROOT / "target" / "egress-iso"
 STATE = common.QUALIFICATION_ROOT / "egress-lab.json"
 REPORT_TOOL = HERE / "compare" / "egress-report.py"
 REMOTE = "/var/lib/needletail-runs/egress"
-MAX_HOURLY_USD = 0.70
-MAX_NODES = 9
+# Which plan `run` runs: run2 (the smooth fix) by default since 26 Nov 07:30.
+PLAN = "run2"
+MAX_HOURLY_USD = 0.75
+MAX_NODES = 10
 WATCHDOG_HOURS = 1.95
 BILLED_HOURS = 2
 LAB_CEILING_USD = 3.0
@@ -114,8 +116,8 @@ SENDERS = {"F4": F4, "F2": F2}
 # The sinks by their short name, in the order a fan-out takes them: the
 # long-haul ones first (New York, Tokyo, Sydney), then Amsterdam.
 SINKS = {"new": "new-dist-a", "tok": "tok-dist-a", "syd": "syd-dist-a", "ams": "ams-dist-a",
-         "lon": "lon-sink-a"}
-PUBLIC_ORDER = ("new", "tok", "syd", "ams")
+         "fra": "fra-dist-a", "lon": "lon-sink-a"}
+PUBLIC_ORDER = ("new", "tok", "syd", "ams", "fra")
 BURST_BYTES = 1_300_000
 BURST_PERIOD_S = 1.0 / 24.0
 GEN_PORT = 5301
@@ -155,6 +157,35 @@ EXTRA_CELLS = (
     ("G-F2-burst4-p4", "F2", "burst", "247", ("new", "tok", "syd", "ams"), 4),
 )
 CELL_EXPECTED_S = 40 + LEAD_S + WINDOW_S + 25
+RUN1_CELLS = CELLS
+
+# Run 2 (26 Nov, the smooth fix: av-contrib cacf264, av-mesh ee8c0ac): cells
+# as dicts. smooth: --relay-video-smooth-fraction (0: the pushed send);
+# tick: -tick-us; pacing: --send-pacing (with a root fq). Names ending "?"
+# are decided in the run (plan_run2): the baseline's repeat, the best
+# setting of b and c.
+C4 = ("new", "tok", "syd", "ams")
+RUN2_CELLS = (
+    {"name": "R2-a-F4-c4-s0", "sender": "F4", "children": C4, "smooth": 0, "pacing": 0},
+    {"name": "R2-b1-F4-c4-s8", "sender": "F4", "children": C4, "smooth": 0.8, "pacing": 0},
+    {"name": "R2-b2-F4-c4-s8", "sender": "F4", "children": C4, "smooth": 0.8, "pacing": 0},
+    {"name": "R2-c1-F4-c4-s8-p13", "sender": "F4", "children": C4, "smooth": 0.8, "pacing": 1.3},
+    {"name": "R2-c2-F4-c4-s8-p13", "sender": "F4", "children": C4, "smooth": 0.8, "pacing": 1.3},
+    {"name": "R2-d-F4-c4v1-best", "sender": "F4", "children": C4 + ("lon",), "best": True},
+    {"name": "R2-e-F4-c3-best", "sender": "F4", "children": C4[:3], "best": True},
+    {"name": "R2-f-F4-c4-s8-t1000", "sender": "F4", "children": C4, "smooth": 0.8, "pacing": 0,
+     "tick": 1000},
+    {"name": "R2-g1-F2-c4-s0", "sender": "F2", "children": C4, "smooth": 0, "pacing": 0},
+    {"name": "R2-g2-F2-c4-s8", "sender": "F2", "children": C4, "smooth": 0.8, "pacing": 0},
+    {"name": "R2-g3-F2-c4-s8-p13", "sender": "F2", "children": C4, "smooth": 0.8, "pacing": 1.3},
+    {"name": "R2-h-F4-c5-best", "sender": "F4", "children": C4 + ("fra",), "best": True},
+    # Added in egr11260707 (run by `cells`): three copies stalled with the
+    # best setting, so the clean level is looked for at two.
+    {"name": "R2-i-F4-c2-best", "sender": "F4", "children": C4[:2], "best": True},
+    {"name": "R2-j-F4-c2-s0", "sender": "F4", "children": C4[:2], "smooth": 0, "pacing": 0},
+)
+SMOOTH_TICK_US = 250
+SMOOTH_MIN_DATAGRAMS = 32
 
 # The sender's 100 ms sampler (python3 on F2, F4 and the contributor).
 FAST_PY = r'''
@@ -175,6 +206,25 @@ def pids():
         if name in ("av-mesh", "av-contrib", "iperf3") or (name == "python3" and "burst" in read(path[:-4] + "cmdline")):
             found.append(path.split("/")[2])
     return found
+api = sys.argv[2] if len(sys.argv) > 2 else ""
+import ssl, urllib.request
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+def find(value, key):
+    if isinstance(value, dict):
+        if key in value:
+            return value[key]
+        for item in value.values():
+            found = find(item, key)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = find(item, key)
+            if found is not None:
+                return found
+    return None
 names, tick, ethtool = ifaces(), 0, {}
 next_t = time.time()
 while True:
@@ -224,8 +274,32 @@ while True:
                     stats[k.strip()] = int(v)
             ethtool[n] = stats
         item["ethtool"] = ethtool
+        if api:
+            url, key = api.split("|")
+            try:
+                with urllib.request.urlopen(url, timeout=0.3, context=context) as response:
+                    item["api"] = {key: find(json.loads(response.read()), key)}
+            except Exception as error:
+                item["api"] = {"error": str(error)[:80]}
     out.write(json.dumps(item, separators=(",", ":")) + "\n")
     time.sleep(max(0.0, next_t - time.time()))
+'''
+
+# The ~1 ms transmit sampler of one interface during a cell's window: one
+# line "unix_ns tx_bytes" a read, a read about every 1 ms.
+FINE_PY = r'''
+import sys, time
+iface, seconds, out = sys.argv[1], float(sys.argv[2]), open(sys.argv[3], "w", buffering=1 << 20)
+f = open(f"/sys/class/net/{iface}/statistics/tx_bytes")
+end = time.time() + seconds
+last = None
+while time.time() < end:
+    f.seek(0)
+    value = f.read().strip()
+    now = time.time_ns()
+    out.write(f"{now} {value}\n")
+    time.sleep(0.0008)
+out.close()
 '''
 
 # The burst generator: every 41.7 ms, BURST_BYTES to each destination as
@@ -331,7 +405,8 @@ def make_topology() -> dict:
              far("ams-dist-a", "amsterdam", "nl-ams", "10.78.5.11/24"),
              far("new-dist-a", "newyork", "us-east", "10.78.2.11/24"),
              far("tok-dist-a", "tokyo", "ap-northeast", "10.78.3.11/24"),
-             far("syd-dist-a", "sydney", "ap-southeast", "10.78.4.11/24")]
+             far("syd-dist-a", "sydney", "ap-southeast", "10.78.4.11/24"),
+             far("fra-dist-a", "frankfurt", "eu-central", "10.78.6.11/24")]
     return {
         "description": (
             "The egress isolation lab (26 Nov 2026, after cmpd9's first-hop send dips), a copy of "
@@ -353,6 +428,17 @@ def hourly_usd(topology: dict) -> float:
     return round(sum(iso.HOURLY[node["type"]] for node in topology["nodes"]), 4)
 
 
+def cell_item2(spec: dict, best: dict | None = None, suffix: str = "") -> dict:
+    """A run-2 cell: a mesh cell at 247 with its smoothing and pacing (a
+    "best" cell takes the setting plan_run2 chose)."""
+    spec = {**spec, **(best or {})} if spec.get("best") else spec
+    item = cell_item((spec["name"], spec["sender"], "mesh", "247", spec["children"],
+                      spec.get("pacing", 0)), suffix)
+    item.update({"smooth": spec.get("smooth", 0.8), "tick": spec.get("tick", SMOOTH_TICK_US),
+                 "first_forwarder": SENDERS[spec["sender"]], "run": 2})
+    return item
+
+
 def cell_item(spec: tuple, suffix: str = "") -> dict:
     name, sender, kind, rung, children, pacing = spec
     return {"name": name + (f"-{suffix}" if suffix else ""), "sender_key": sender,
@@ -371,8 +457,14 @@ def held_out(children: list[str]) -> list[str]:
 def cell_settings(item: dict, present: set[str]) -> list[str]:
     """The `--set` values of a mesh cell: every knob it may change."""
     held = [name for name in held_out(item["children"]) if name in present]
-    return [f"standby_distributors={json.dumps(held, separators=(',', ':'))}",
-            f"send_pacing={int(item['pacing'])}", "part_repair_group=off"]
+    out = [f"standby_distributors={json.dumps(held, separators=(',', ':'))}",
+           f"send_pacing={item['pacing']}", "part_repair_group=off"]
+    if item.get("run") == 2:
+        out += [f"first_forwarder={item['first_forwarder']}",
+                f"video_smooth_fraction={item['smooth']}",
+                f"video_smooth_tick_us={item['tick']}",
+                f"video_smooth_min_datagrams={SMOOTH_MIN_DATAGRAMS}"]
+    return out
 
 
 def block_command(address: str | None) -> str:
@@ -389,14 +481,21 @@ def install_files() -> str:
     return (f"mkdir -p {REMOTE} && cat >{REMOTE}/fast.py <<'EOS'\n{FAST_PY}EOS\n"
             f"cat >{REMOTE}/burst.py <<'EOS'\n{BURST_PY}EOS\n"
             f"cat >{REMOTE}/receive.py <<'EOS'\n{RECEIVE_PY}EOS\n"
+            f"cat >{REMOTE}/fine.py <<'EOS'\n{FINE_PY}EOS\n"
             "command -v iperf3 >/dev/null || { export DEBIAN_FRONTEND=noninteractive; "
             "apt-get install -y -q iperf3 >/dev/null 2>&1 || { apt-get update -q >/dev/null; "
             "apt-get install -y -q iperf3 >/dev/null; }; }; command -v iperf3")
 
 
-FAST_START = (f"[ -f {REMOTE}/fast.pid ] && kill $(cat {REMOTE}/fast.pid) 2>/dev/null; "
-              f"(setsid nohup python3 {REMOTE}/fast.py {REMOTE}/fast.ndjson >{REMOTE}/fast.err 2>&1 "
-              f"</dev/null & echo $! >{REMOTE}/fast.pid)")
+def fast_start(api: str) -> str:
+    """The 100 ms sampler, with the node's API field to read every 500 ms."""
+    return (f"[ -f {REMOTE}/fast.pid ] && kill $(cat {REMOTE}/fast.pid) 2>/dev/null; "
+            f"(setsid nohup python3 {REMOTE}/fast.py {REMOTE}/fast.ndjson {shlex.quote(api)} "
+            f">{REMOTE}/fast.err 2>&1 </dev/null & echo $! >{REMOTE}/fast.pid)")
+
+
+FAST_API = {"forwarder": "https://127.0.0.1:19444/api/node|send_pacing",
+            "contributor": "https://127.0.0.1:19443/api/status|smooth"}
 INCREMENT_FILES = iso.SAMPLER_FILES[:-1] + (f"{REMOTE}/extra.log", f"{REMOTE}/fast.ndjson")
 INCREMENT = (
     f"mkdir -p {REMOTE}/inc/out && rm -f {REMOTE}/inc/out/*; "
@@ -434,7 +533,7 @@ class Egress(iso.Iso):
     def up(self) -> None:
         args = ["up", "--topology", iso.relative(self.topology_path), "--run-id", self.run_id,
                 "--watchdog-hours", f"{WATCHDOG_HOURS:g}",
-                "--collect-timeout-s", f"{COLLECT_TIMEOUT_S:g}", "--optional-sites", "sydney",
+                "--collect-timeout-s", f"{COLLECT_TIMEOUT_S:g}", "--optional-sites", "sydney,frankfurt",
                 "--separate-hosts", "--allow-egress-over",
                 "--budget-usd", f"{self.budget_usd:g}" if self.budget_usd is not None
                 else "<budget>"]
@@ -501,8 +600,9 @@ class Egress(iso.Iso):
             name, install_files(), timeout=600, what="the sampler, generator, receiver; iperf3"))
         self.record["tools"] = results
         senders = [name for name in (F4, F2, "contrib-lon") if name in self.nodes]
-        self.runner.each(senders, lambda name: self.runner.ssh(name, FAST_START,
-                                                               what="the 100 ms sampler"))
+        self.runner.each(senders, lambda name: self.runner.ssh(name, fast_start(
+            FAST_API["contributor" if name == "contrib-lon" else "forwarder"]),
+            what="the 100 ms sampler"))
         self.save()
 
     def bring_up(self) -> None:
@@ -534,7 +634,8 @@ class Egress(iso.Iso):
 
         def one(name: str) -> None:
             address = None
-            if item["kind"] == "mesh" and item["sender_key"] == "F2" and name in self.sink_nodes(item):
+            if (item["kind"] == "mesh" and item["sender_key"] == "F2" and item.get("run") != 2
+                    and name in self.sink_nodes(item)):
                 node = self.nodes[name]
                 address = ((f4.get("vlan_ipv4") or "").split("/")[0]
                            if node.get("site") == "london" else f4.get("public_ipv4"))
@@ -581,6 +682,12 @@ class Egress(iso.Iso):
             if not self.runner.dry:
                 self.sleep(LEAD_S)
             entry["window_from_unix"] = round(self.clock(), 3)
+            fine_dir = f"{REMOTE}/{name}"
+            for node_name, iface in ((item["sender"], "eth0"), ("contrib-lon", "eth1")):
+                self.runner.ssh(node_name, f"mkdir -p {fine_dir} && (setsid nohup python3 "
+                                           f"{REMOTE}/fine.py {iface} {WINDOW_S} "
+                                           f"{fine_dir}/fine-{iface}.txt >/dev/null 2>&1 "
+                                           "</dev/null &)", what=f"the 1 ms sampler of {iface}")
             stats = {"from": self.clock()}
             if self.runner.dry:
                 self.runner.say(f"# {WINDOW_S} s measured; guard: each mesh node's RSS every "
@@ -589,6 +696,12 @@ class Egress(iso.Iso):
                 self.guard(item, self.clock() + WINDOW_S, stats)
             entry["window_to_unix"] = round(self.clock(), 3)
             self.runner.ssh(source, iso.STOP_SOURCES, check=False)
+            for node_name in (item["sender"], "contrib-lon"):
+                try:
+                    self.runner.rsync_from(node_name, f"{fine_dir}/",
+                                           directory / "fine" / node_name)
+                except Exception as error:  # noqa: BLE001 - the cell keeps the rest
+                    self.runner.say(f"{name}: the 1 ms sampler of {node_name}: {error}")
             entry["rss_peak_mb"], entry["cut"] = stats.get("rss_peak_mb"), stats.get("cut")
             since = int(entry["video_started_unix"] * 1e6)
         else:
@@ -713,7 +826,53 @@ class Egress(iso.Iso):
             return True
         return self.elapsed() + CELL_EXPECTED_S + FIT_MARGIN_S <= PLAN_END_MINUTE * 60
 
+    def stalls_of(self, name: str) -> tuple[int, float]:
+        """(stalls, the worst sink lateness) of a cell run so far."""
+        for entry in self.record["cells"]:
+            if entry.get("name") == name:
+                summary = entry.get("summary") or {}
+                return (int(((summary.get("stalls") or {}).get("count")) or 0),
+                        float(summary.get("sink_max_ms") or 0))
+        return (10**6, 10**9)
+
+    def plan_run2(self) -> None:
+        """Run 2 in order; the baseline repeated once if it did not stall;
+        the "best" cells take pacing 1.3 when c had fewer stalls than b (on
+        a tie, a lower worst lateness), else no pacing."""
+        cells = {spec["name"]: spec for spec in RUN2_CELLS}
+        order = [spec["name"] for spec in RUN2_CELLS]
+        best = None
+        for name in order:
+            spec = cells[name]
+            if spec.get("best") and best is None:
+                if self.runner.dry:
+                    best = {"smooth": 0.8, "pacing": 1.3}
+                else:
+                    b = [self.stalls_of(n) for n in order if n.startswith("R2-b")]
+                    c = [self.stalls_of(n) for n in order if n.startswith("R2-c")]
+                    paced = (sum(x[0] for x in c), max(x[1] for x in c)) < \
+                        (sum(x[0] for x in b), max(x[1] for x in b))
+                    best = {"smooth": 0.8, "pacing": 1.3 if paced else 0}
+                self.record["best"] = best
+                self.runner.say(f"best setting of b and c: {best}")
+                self.save()
+            missing = [child for child in spec["children"]
+                       if SINKS[child] not in self.present()]
+            if missing and not self.runner.dry:
+                self.runner.say(f"{name} not run: {', '.join(missing)} not in the lab")
+                self.record["left_out"].append({"name": name, "missing": missing})
+                self.save()
+                continue
+            self.try_cell(cell_item2(spec, best))
+            if name == "R2-a-F4-c4-s0" and not self.runner.dry \
+                    and self.stalls_of(name)[0] == 0:
+                self.runner.say("the baseline did not stall: once more")
+                self.try_cell(cell_item2({**spec, "name": "R2-a2-F4-c4-s0"}))
+        self.join_pending()
+
     def plan_run(self) -> None:
+        if PLAN == "run2":
+            return self.plan_run2()
         for spec in CELLS:
             item = cell_item(spec)
             missing = [child for child in item["children"] if SINKS[child] not in self.present()]
@@ -760,12 +919,12 @@ def print_plan(topology: dict) -> None:
           f"{PLAN_END_MINUTE}):")
     print(f"  {minute:5.1f}  up, hosts, ssh, push --slow-host report (warm pass on every host), "
           "media, samplers, tools")
-    for spec in CELLS:
-        item = cell_item(spec)
+    for spec in RUN2_CELLS:
+        item = cell_item2(spec, {"smooth": 0.8, "pacing": "best"})
         minute += CELL_EXPECTED_S / 60
-        print(f"  {minute:5.1f}  {item['name']:13} {item['kind']:6} {item['sender_key']} "
-              f"({item['plan']}) -> {'+'.join(item['children']):17} {item['clip']} "
-              f"pacing {item['pacing']}")
+        print(f"  {minute:5.1f}  {item['name']:20} {item['sender_key']} ({item['plan']}) -> "
+              f"{'+'.join(item['children']):21} {item['clip']} smooth {item['smooth']} tick "
+              f"{item['tick']} pacing {item['pacing']}")
 
 
 def command_run(args: argparse.Namespace) -> None:
@@ -829,10 +988,16 @@ def command_cells(args: argparse.Namespace) -> None:
     lab.up_started = float(lab.record.get("up_started_unix") or lab.record.get("created_unix")
                            or time.time())
     by_name = {spec[0]: spec for spec in CELLS + EXTRA_CELLS}
+    run2 = {spec["name"]: spec for spec in RUN2_CELLS}
     for name in args.names.split(","):
+        if name in run2:
+            best = lab.record.get("best") or {"smooth": 0.8, "pacing": 0}
+            lab.try_cell(cell_item2(run2[name], best, args.suffix))
+            continue
         if name not in by_name:
-            sys.exit(f"no cell {name}: " + ", ".join(by_name))
+            sys.exit(f"no cell {name}: " + ", ".join(list(by_name) + list(run2)))
         lab.try_cell(cell_item(by_name[name], args.suffix))
+    lab.join_pending()
     lab.save()
 
 

@@ -342,6 +342,41 @@ def burst_lateness(path: pathlib.Path) -> dict:
             "max_ms": round(max(late), 1)}
 
 
+def fine_shape(path: pathlib.Path) -> dict:
+    """An interface's transmit shape from the ~1 ms sampler ("unix_ns
+    tx_bytes" a line): the busiest 1 ms and 10 ms, and their p99, as
+    multiples of the mean rate."""
+    points = []
+    if not pathlib.Path(path).is_file():
+        return {}
+    for line in pathlib.Path(path).read_text().splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
+            points.append((int(words[0]), int(words[1])))
+    if len(points) < 100:
+        return {}
+    total_ns = points[-1][0] - points[0][0]
+    mean = (points[-1][1] - points[0][1]) / total_ns if total_ns else 0
+    if mean <= 0:
+        return {}
+    one = [(b - a) / (tb - ta) for (ta, a), (tb, b) in zip(points, points[1:])
+           if 500_000 <= tb - ta <= 3_000_000]
+    ten, begin = [], points[0]
+    for point in points[1:]:
+        if point[0] - begin[0] >= 10_000_000:
+            ten.append((point[1] - begin[1]) / (point[0] - begin[0]))
+            begin = point
+    return {"mean_mbit": round(mean * 8e3, 1),
+            "ms1_peak": round(max(one) / mean, 2) if one else None,
+            "ms1_p99": round(pct(one, 0.99) / mean, 2) if one else None,
+            "ms10_peak": round(max(ten) / mean, 2) if ten else None,
+            "ms10_p99": round(pct(ten, 0.99) / mean, 2) if ten else None}
+
+
+def thread_total(shares: dict, prefix: str = "") -> float:
+    return round(sum(value for name, value in shares.items() if name.startswith(prefix)), 1)
+
+
 def step_row(directory: pathlib.Path) -> dict:
     directory = pathlib.Path(directory)
     cell = load_json(directory / "cell.json") or {}
@@ -374,6 +409,20 @@ def step_row(directory: pathlib.Path) -> dict:
         "mesh": mesh_counters(directory / "samplers" / str(sender) / "compare-meshlocal.log",
                               start, end) if cell.get("kind") == "mesh" else {},
     })
+    if cell.get("run") == 2:
+        row.update({key: cell.get(key) for key in ("smooth", "tick", "first_forwarder")})
+        fine = directory / "fine"
+        row["shape_sender"] = fine_shape(fine / str(sender) / "fine-eth0.txt")
+        row["shape_contrib"] = fine_shape(fine / "contrib-lon" / "fine-eth1.txt")
+        sender_threads = threads(samples)
+        row["class_threads_cpu"] = thread_total(sender_threads, "needletail-fast")
+        row["sender_cpu"] = thread_total(sender_threads)
+        contrib = fast_samples(directory / "samplers" / "contrib-lon" / "fast.ndjson", start, end)
+        row["contrib_cpu"] = thread_total(threads(contrib))
+        api = [item.get("api") for item in samples if item.get("api")]
+        row["pacing_api"] = (api[-1] or {}).get("send_pacing") if api else None
+        capi = [item.get("api") for item in contrib if item.get("api")]
+        row["smooth_api"] = (capi[-1] or {}).get("smooth") if capi else None
     sinks = {}
     if cell.get("kind") == "mesh":
         published = hop_times(directory / "nodes" / "contrib-lon" / "hops-video.ndjson",
@@ -397,6 +446,8 @@ def step_row(directory: pathlib.Path) -> dict:
     row["sink_max_ms"] = max(worst) if worst else None
     row["sink_missing"] = sum(item.get("missing") or item.get("incomplete") or 0
                               for item in sinks.values())
+    medians = [item.get("median_ms") for item in sinks.values() if item.get("median_ms") is not None]
+    row["sink_median_ms"] = round(statistics.median(medians), 1) if medians else None
     return row
 
 

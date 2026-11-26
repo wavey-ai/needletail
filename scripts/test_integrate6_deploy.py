@@ -131,8 +131,11 @@ class Defaults(merged.Base):
         state, args = self.render(["send_pacing=4"])
         some = next(name for name in args if state["nodes"][name]["role"] == "edge")
         self.assertEqual(merged.value_of(args[some], "--send-pacing"), "4")
-        # The prio root's video band is fq already.
+        # av-mesh ee8c0ac paces by departure times, kept only under a root
+        # fq: pacing takes the root fq whatever host_qdisc says.
         self.assertEqual(deploy.class_plan({**deploy.DEFAULT_SETTINGS, "send_pacing": 4})
+                         ["host_qdisc"], "fq")
+        self.assertEqual(deploy.class_plan({**deploy.DEFAULT_SETTINGS, "send_pacing": 0})
                          ["host_qdisc"], "prio")
         paced = {**deploy.DEFAULT_SETTINGS, "send_pacing": 4, "host_qdisc": "none"}
         self.assertEqual(deploy.class_plan(paced)["host_qdisc"], "fq")

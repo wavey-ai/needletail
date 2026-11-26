@@ -1,0 +1,353 @@
+{
+  "description": "The four-region 4K lab with a London long-haul tier (tools engineer, topo4k, 26 Nov). London's public interfaces are throttled by their host for 5-15 s about once a minute at ~0.87 Gbit/s or more on any plan size (egr11260339, egr11260707), so no London node sends more than two full copies of the 247 Mbit/s stream and a repair lane on its public interface (egress_plan: 550 Mbit/s long haul, 500 for an edge's viewers, 1,000 on the VLAN). The contributor (g6-dedicated-4) feeds lon-dist-a and lon-dist-b (g6-dedicated-2) over the VLAN as before; they feed London's two edges and four long-haul relays lon-lh-1..4 (g6-dedicated-2, `long_haul`) over the VLAN; each relay feeds far forwarders over the public network (`relay_parents` of each far forwarder: [primary, secondary]): lon-lh-1 new-dist-a and tok-dist-a in full and syd-dist-b's repair; lon-lh-2 new-dist-b and tok-dist-b in full and syd-dist-a's repair; lon-lh-3 syd-dist-a in full and new-dist-b's and tok-dist-b's repair; lon-lh-4 syd-dist-b in full and new-dist-a's and tok-dist-a's repair. A far region's two forwarders thus take their full copies by two chains that share no node below the contributor (lon-dist-a -> lon-lh-1|3, lon-dist-b -> lon-lh-2|4), each with repair from the other chain. LiveKit: one SFU (g6-dedicated-2) in each region and the Redis of its multi-region set. Measurement hosts: a -nano (g6-dedicated-2) and a -view (g6-dedicated-4; Sydney g6-dedicated-2) in each region; lon-src (g6-dedicated-4) sends the clip. 35 nodes, $2.160/h: run with NEEDLETAIL_LINODE_MAX_HOURLY_USD=2.20 (the default ceiling is $1.00). topology-4k-lk.json is the record of what cmpd8 and cmpd9 ran.",
+  "image": "linode/debian13",
+  "plan_stream_mbit": 247,
+  "deploy_settings": {
+    "video_smooth_fraction": 0.8,
+    "video_smooth_tick_us": 250,
+    "send_pacing": 0,
+    "late_primary": true,
+    "heavy_egress_max_mbps": "plan",
+    "part_repair_group": "off"
+  },
+  "run_plan": {
+    "udp_viewer_entries": {
+      "london": [
+        "lon-dist-a",
+        "lon-dist-b"
+      ],
+      "newyork": [
+        "new-dist-a",
+        "new-dist-b"
+      ],
+      "tokyo": [
+        "tok-dist-a",
+        "tok-dist-b"
+      ],
+      "sydney": [
+        "syd-dist-a",
+        "syd-dist-b"
+      ]
+    },
+    "crowd_load_hosts_min": 2,
+    "cells": {
+      "send_pacing": [
+        0,
+        1.3
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "name": "syd-dist-a",
+      "role": "distributor",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.4.11/24",
+      "relay_parents": [
+        "lon-lh-3",
+        "lon-lh-2"
+      ]
+    },
+    {
+      "name": "syd-dist-b",
+      "role": "distributor",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.4.12/24",
+      "relay_parents": [
+        "lon-lh-4",
+        "lon-lh-1"
+      ]
+    },
+    {
+      "name": "syd-edge-1",
+      "role": "edge",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.4.21/24"
+    },
+    {
+      "name": "syd-edge-2",
+      "role": "edge",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.4.22/24"
+    },
+    {
+      "name": "syd-view",
+      "role": "load",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "syd-nano",
+      "role": "load",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "syd-lk",
+      "role": "livekit",
+      "site": "sydney",
+      "region": "ap-southeast",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "contrib-lon",
+      "role": "contributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-4",
+      "vlan_ipv4": "10.79.1.5/24"
+    },
+    {
+      "name": "lon-src",
+      "role": "load",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-4",
+      "vlan_ipv4": "10.79.1.30/24"
+    },
+    {
+      "name": "lk-redis",
+      "role": "livekit",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "lon-dist-a",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.11/24"
+    },
+    {
+      "name": "lon-dist-b",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.12/24"
+    },
+    {
+      "name": "lon-lh-1",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.41/24",
+      "long_haul": true,
+      "relay_parents": [
+        "lon-dist-a",
+        "lon-dist-b"
+      ]
+    },
+    {
+      "name": "lon-lh-2",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.42/24",
+      "long_haul": true,
+      "relay_parents": [
+        "lon-dist-b",
+        "lon-dist-a"
+      ]
+    },
+    {
+      "name": "lon-lh-3",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.43/24",
+      "long_haul": true,
+      "relay_parents": [
+        "lon-dist-a",
+        "lon-dist-b"
+      ]
+    },
+    {
+      "name": "lon-lh-4",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.44/24",
+      "long_haul": true,
+      "relay_parents": [
+        "lon-dist-b",
+        "lon-dist-a"
+      ]
+    },
+    {
+      "name": "lon-edge-1",
+      "role": "edge",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.21/24"
+    },
+    {
+      "name": "lon-edge-2",
+      "role": "edge",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.1.22/24"
+    },
+    {
+      "name": "lon-view",
+      "role": "load",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-4"
+    },
+    {
+      "name": "lon-nano",
+      "role": "load",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "lon-lk",
+      "role": "livekit",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "new-dist-a",
+      "role": "distributor",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.2.11/24",
+      "relay_parents": [
+        "lon-lh-1",
+        "lon-lh-4"
+      ]
+    },
+    {
+      "name": "new-dist-b",
+      "role": "distributor",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.2.12/24",
+      "relay_parents": [
+        "lon-lh-2",
+        "lon-lh-3"
+      ]
+    },
+    {
+      "name": "new-edge-1",
+      "role": "edge",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.2.21/24"
+    },
+    {
+      "name": "new-edge-2",
+      "role": "edge",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.2.22/24"
+    },
+    {
+      "name": "new-view",
+      "role": "load",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-4"
+    },
+    {
+      "name": "new-nano",
+      "role": "load",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "new-lk",
+      "role": "livekit",
+      "site": "newyork",
+      "region": "us-east",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "tok-dist-a",
+      "role": "distributor",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.3.11/24",
+      "relay_parents": [
+        "lon-lh-1",
+        "lon-lh-4"
+      ]
+    },
+    {
+      "name": "tok-dist-b",
+      "role": "distributor",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.3.12/24",
+      "relay_parents": [
+        "lon-lh-2",
+        "lon-lh-3"
+      ]
+    },
+    {
+      "name": "tok-edge-1",
+      "role": "edge",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.3.21/24"
+    },
+    {
+      "name": "tok-edge-2",
+      "role": "edge",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.79.3.22/24"
+    },
+    {
+      "name": "tok-view",
+      "role": "load",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-4"
+    },
+    {
+      "name": "tok-nano",
+      "role": "load",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "tok-lk",
+      "role": "livekit",
+      "site": "tokyo",
+      "region": "ap-northeast",
+      "type": "g6-dedicated-2"
+    }
+  ]
+}

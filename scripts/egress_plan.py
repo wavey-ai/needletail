@@ -69,6 +69,24 @@ DEFAULT_LIMITS_MBIT = {
 # for gb-lon, 750 elsewhere. A setting or the topology overrides
 # (`max_public_egress_mbit`: {region: Mbit/s} or "gb-lon=500,*=750").
 DEFAULT_PUBLIC_EGRESS_MBIT = {"gb-lon": 500.0, "*": 750.0}
+# Public egress of a node whose job is long haul (a forwarder or a relay:
+# every role but an edge, whose public egress is its viewers', kept at
+# DEFAULT_PUBLIC_EGRESS_MBIT and rendered as heavy_egress_max_mbps). The
+# London egress labs of 26 Nov (.resilient/reports/egress-iso.md, runs
+# egr11260339 and egr11260707): a London instance's public interface is
+# throttled by its host for 5-15 s about once a minute whenever it sends
+# about 0.87 Gbit/s or more, on g6-dedicated-2 and -4 alike, smoothed or
+# not, and carries no more than ~1.25 Gbit/s; two full copies of 247
+# (578-580 Mbit/s) were clean smoothed (once unsmoothed they stalled for
+# 3 s), three (866) stalled with every setting. 550 plans two full copies
+# and a repair lane (2.2 x 247 = 543) and no more. Elsewhere as for edges.
+# Setting or topology key `max_long_haul_egress_mbit` ({region: Mbit/s}).
+DEFAULT_LONG_HAUL_EGRESS_MBIT = {"gb-lon": 550.0, "*": 750.0}
+# VLAN egress of any node (`max_vlan_egress_mbit`). Provisional: one clean
+# test, egr11260339 G-F4-vlan4 (1.03 Gbit/s of 4K-shaped bursts over the
+# VLAN alone, receivers p99 21 ms), and the VLAN held 245-345 Mbit/s with
+# no backlog through every public stall of cmpd9 and egr11260339.
+DEFAULT_VLAN_EGRESS_MBIT = 1000.0
 MESH_ROLES = ("contributor", "backbone", "distributor", "edge")
 
 
@@ -130,12 +148,20 @@ def parse_regions(value, defaults: bool = True) -> dict[str, float]:
 
 
 def node_limit(node: dict, settings: dict) -> tuple[float | None, str]:
-    """A node's planned egress limit and where it comes from: its region's
-    public-egress limit, lowered by a per-plan limit when one was given."""
-    regions = settings.get("max_public_egress_mbit") or DEFAULT_PUBLIC_EGRESS_MBIT
+    """A node's public-egress limit and where it comes from: its region's
+    limit (an edge's viewer egress: max_public_egress_mbit; any other
+    role's long haul: max_long_haul_egress_mbit), lowered by a per-plan
+    limit when one was given."""
+    if node.get("role") == "edge":
+        regions = settings.get("max_public_egress_mbit") or DEFAULT_PUBLIC_EGRESS_MBIT
+        kind = "edge"
+    else:
+        regions = settings.get("max_long_haul_egress_mbit") or DEFAULT_LONG_HAUL_EGRESS_MBIT
+        kind = "long haul"
     region = str(node.get("region") or "")
     limit = regions.get(region, regions.get("*"))
-    reason = f"region {region or '?'}" if region in regions else "region *"
+    reason = (f"{kind}, region {region or '?'}" if region in regions
+              else f"{kind}, region *")
     plans = settings.get("max_heavy_egress_mbit") or {}
     by_plan = plans.get(str(node.get("type") or ""))
     if by_plan is not None and (limit is None or by_plan < limit):
@@ -171,6 +197,12 @@ def settings_from(topology: dict | None = None, settings: dict | None = None) ->
         "max_public_egress_mbit": {
             **parse_regions(topology.get("max_public_egress_mbit")),
             **parse_regions(settings.get("max_public_egress_mbit"), defaults=False)},
+        "max_long_haul_egress_mbit": {
+            **DEFAULT_LONG_HAUL_EGRESS_MBIT,
+            **parse_regions(topology.get("max_long_haul_egress_mbit"), defaults=False),
+            **parse_regions(settings.get("max_long_haul_egress_mbit"), defaults=False)},
+        "max_vlan_egress_mbit": _number(pick("max_vlan_egress_mbit", DEFAULT_VLAN_EGRESS_MBIT),
+                                        "max_vlan_egress_mbit", 1.0),
     }
 
 
@@ -199,6 +231,7 @@ def feeds(nodes: list[dict], mode: str = "merged", fast_plane: bool = True,
     contributors = _by_role(nodes, "contributor")
     distributors = [node for node in _by_role(nodes, "distributor")
                     if node["name"] not in slots]
+    by_name = {node["name"]: node for node in nodes}
     origins = [node for node in contributors if not node.get("standby")]
     if mode == "legacy":
         relays = _by_role(nodes, "backbone")
@@ -209,7 +242,8 @@ def feeds(nodes: list[dict], mode: str = "merged", fast_plane: bool = True,
             add(primary, node, "full")
             add(secondary, node, "repair")
     elif origins:
-        local = [node for node in distributors if node["site"] == origins[0]["site"]]
+        local = [node for node in distributors if node["site"] == origins[0]["site"]
+                 and not node.get("long_haul") and not node.get("relay_parents")]
         first = local[:2]
         others = [node for node in distributors if node not in first]
         by_site: dict[str, int] = {}
@@ -217,7 +251,12 @@ def feeds(nodes: list[dict], mode: str = "merged", fast_plane: bool = True,
             for node in sorted(others, key=lambda item: (item["site"], item["name"])):
                 rank = by_site.get(node["site"], 0)
                 by_site[node["site"]] = rank + 1
-                primary, secondary = first if rank % 2 == 0 else first[::-1]
+                declared = node.get("relay_parents")
+                if declared:
+                    # A declared chain (a relay tier): its own two parents.
+                    primary, secondary = (by_name.get(declared[0]), by_name.get(declared[1]))
+                else:
+                    primary, secondary = first if rank % 2 == 0 else first[::-1]
                 add(primary, node, "full")
                 add(secondary, node, "repair")
     else:
@@ -233,7 +272,8 @@ def feeds(nodes: list[dict], mode: str = "merged", fast_plane: bool = True,
         edges = _by_role(nodes, "edge")
         for site in sorted({node["site"] for node in edges}):
             parents = [node for node in distributors
-                       if node["site"] == site and node.get("vlan_ipv4")][:2]
+                       if node["site"] == site and node.get("vlan_ipv4")
+                       and not node.get("long_haul")][:2]
             if not parents:
                 continue
             children = [(edge, True) for edge in edges
@@ -287,14 +327,20 @@ def plan(nodes: list[dict], settings: dict, mode: str = "merged", fast_plane: bo
                         + share * sum(1 for child in entry["repair"] if not private(node, child))
                         + viewers)
         public = round(rate * public_units, 1)
+        vlan = round(mbit - public, 1)
         limit, reason = node_limit(node, settings)
+        vlan_limit = settings.get("max_vlan_egress_mbit", DEFAULT_VLAN_EGRESS_MBIT)
+        over_by = ([f"public {public:.0f} > {limit:.0f}"]
+                   if limit is not None and public > limit + 1e-9 else [])
+        over_by += ([f"VLAN {vlan:.0f} > {vlan_limit:.0f}"]
+                    if vlan_limit is not None and vlan > vlan_limit + 1e-9 else [])
         out[node["name"]] = {
             "role": node["role"], "type": node.get("type"), "site": node.get("site"),
             "region": node.get("region"),
             "full": entry["full"], "repair": entry["repair"], "viewers": viewers,
             "units": round(units, 3), "mbit": mbit, "public_mbit": public,
-            "limit": limit, "limit_by": reason,
-            "over": limit is not None and public > limit + 1e-9}
+            "vlan_mbit": vlan, "limit": limit, "limit_by": reason,
+            "vlan_limit": vlan_limit, "over_by": over_by, "over": bool(over_by)}
     return {"nodes": out, "over": [name for name, item in out.items() if item["over"]],
             "settings": {**settings, "mode": mode, "fast_plane": fast_plane,
                          "include_slots": include_slots}}
@@ -338,8 +384,9 @@ def lines(planned: dict, measured: dict | None = None) -> list[str]:
         limit = "-" if item["limit"] is None else f"{item['limit']:.0f}"
         line = (f"  {name:<18} {item['role']:<12} {item.get('type') or '-':<16} "
                 f"full {len(item['full']):>2} repair {len(item['repair']):>2} "
-                f"viewers {item['viewers']:g}  planned {item['mbit']:>7.1f} "
-                f"(public {item.get('public_mbit', item['mbit']):>7.1f}) / {limit:>5} Mbit/s")
+                f"viewers {item['viewers']:g}  public {item.get('public_mbit', item['mbit']):>7.1f}"
+                f" / {limit:>5}  VLAN {item.get('vlan_mbit', 0.0):>7.1f} / "
+                f"{item.get('vlan_limit') or 0:>5.0f} Mbit/s")
         if measured is not None:
             sent = measured.get(name)
             line += ("  measured -" if not sent
@@ -356,9 +403,11 @@ def refusal(planned: dict, flag: str = "--allow-egress-over") -> str | None:
         return None
     items = planned["nodes"]
     return ("planned heavy egress over the node's limit on "
-            + ", ".join(f"{name} ({items[name]['type']}, {items[name].get('limit_by')}: public "
-                        f"{items[name].get('public_mbit', items[name]['mbit']):.0f} > "
-                        f"{items[name]['limit']:.0f} Mbit/s; {len(items[name]['full'])} full, "
+            + ", ".join(f"{name} ({items[name]['type']}, {items[name].get('limit_by')}: "
+                        + "; ".join(items[name].get("over_by") or [
+                            f"public {items[name].get('public_mbit', items[name]['mbit']):.0f} > "
+                            f"{items[name]['limit']:.0f}"])
+                        + f" Mbit/s; {len(items[name]['full'])} full, "
                         f"{len(items[name]['repair'])} repair, {items[name]['viewers']:g} viewers)"
                         for name in planned["over"])
             + f"; fewer children per forwarder (a larger plan does not raise a public-egress "

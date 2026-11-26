@@ -713,6 +713,40 @@ def drop_site(api: "Api", state: dict, state_path: pathlib.Path, site: str, why:
           f"created: ${cost:.2f} billed for them (an hour each at least)", file=sys.stderr)
 
 
+def run_plan_problems(topology: dict) -> list[str]:
+    """What is wrong with a topology's `run_plan` (topo4k): each region's
+    `udp_viewer_entries` names two different mesh nodes of that region (the
+    two UDP 4K viewers ask different entries: cmpd9 packed two viewers that
+    asked one entry onto one edge), and every region with a crowd has at
+    least `crowd_load_hosts_min` load hosts behind it. [] without a plan."""
+    plan = topology.get("run_plan") or {}
+    nodes = {node["name"]: node for node in topology.get("nodes") or []}
+    problems = []
+    for site, entries in sorted((plan.get("udp_viewer_entries") or {}).items()):
+        if not isinstance(entries, list) or len(entries) != 2 or len(set(entries)) != 2:
+            problems.append(f"run_plan: {site}'s UDP viewers need two different entries, "
+                            f"not {entries!r}")
+            continue
+        for name in entries:
+            node = nodes.get(name)
+            if (node is None or node.get("site") != site
+                    or node.get("role") not in ("distributor", "edge")):
+                problems.append(f"run_plan: {site}'s viewer entry {name} is not a mesh node of "
+                                f"{site}")
+    least = plan.get("crowd_load_hosts_min")
+    if least:
+        sites = {node["site"] for node in nodes.values()
+                 if node.get("role") in ("distributor", "edge")}
+        for site in sorted(sites):
+            hosts = [name for name, node in nodes.items()
+                     if node.get("site") == site and node.get("role") == "load"
+                     and node.get("purpose") != "source" and not name.endswith("-src")]
+            if len(hosts) < int(least):
+                problems.append(f"run_plan: {site} has {len(hosts)} load hosts for its crowd, "
+                                f"fewer than {least}")
+    return problems
+
+
 def egress_checked(topology: dict, args: argparse.Namespace, verb: str) -> dict:
     """The topology's heavy egress plan (egress_plan: each mesh node's
     planned egress at the heaviest stream, `--plan-stream-mbit` or the
@@ -866,6 +900,10 @@ def create_node(api: Api, run_id: str, tag: str, image: str, key: str,
         "created_unix": int(time.time()),
         **({"slot": True} if node.get("slot") else {}),
         **({"standby": True} if node.get("standby") else {}),
+        # A relay tier (topology-4k-lk2): the deploy reads these from the
+        # state (relay_tree, fast_plane_feed, the cache mesh).
+        **({"long_haul": True} if node.get("long_haul") else {}),
+        **({"relay_parents": list(node["relay_parents"])} if node.get("relay_parents") else {}),
     }
 
 
@@ -1118,6 +1156,9 @@ def create_lab(args: argparse.Namespace) -> None:
     topology = without_sites(topology, (args.without_sites or "").split(","))
     topology, hourly = validate_topology(api, topology)
     planned = egress_checked(topology, args, "up")
+    wrong = run_plan_problems(topology)
+    if wrong:
+        sys.exit("up refused: " + "; ".join(wrong))
     optional = [site for site in (args.optional_sites or "").split(",") if site]
     tag = f"needletail-small-mesh-{run_id}"
     carried = [item for item in api.list_all("/linode/instances", tag)
@@ -1959,7 +2000,8 @@ def edge_parents(nodes: dict[str, dict], edge: dict) -> list[str]:
     deploy's fast_plane_feed)."""
     return sorted(name for name, node in nodes.items()
                   if node.get("role") == "distributor" and node.get("site") == edge.get("site")
-                  and node.get("vlan_ipv4") and not node.get("slot"))[:2]
+                  and node.get("vlan_ipv4") and not node.get("slot")
+                  and not node.get("long_haul"))[:2]
 
 
 def shared_host_groups(nodes: dict[str, dict]) -> list[tuple[str, str, list[str]]]:
@@ -2003,7 +2045,44 @@ def separation_pairs(nodes: dict[str, dict]) -> list[dict]:
         for parent in edge_parents(nodes, node):
             if parent in hosted and hosted[parent]["host_uuid"] == node["host_uuid"]:
                 add(name, parent, f"the edge {name} with its parent {parent}")
+    # A relay tier (topology-4k-lk2): the senders of a region's two full
+    # copies (each forwarder's primary relay parent), and every sender on
+    # each chain up to the first hop, must be on different hosts, so one
+    # host's throttle never takes both copies (egress-iso.md). Two London
+    # forwarders are a pair above already; this names the reason, and holds
+    # for senders of any region.
+    for region, chains in sorted(full_chains(nodes).items()):
+        names = sorted(chains)
+        for index, a in enumerate(names):
+            for b in names[index + 1:]:
+                for x in chains[a]:
+                    for y in chains[b]:
+                        if (x != y and x in hosted and y in hosted
+                                and hosted[x]["host_uuid"] == hosted[y]["host_uuid"]):
+                            add(x, y, f"the senders of {region}'s two full copies ({a} by "
+                                      f"{x}, {b} by {y})")
     return pairs
+
+
+def full_chains(nodes: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
+    """{region: {forwarder: [its full copy's senders, nearest first]}} of
+    the forwarders with declared parents (`relay_parents`), up to a node
+    with none: the chain each full copy comes by."""
+    out: dict[str, dict[str, list[str]]] = {}
+    for name, node in nodes.items():
+        if node.get("role") != "distributor" or not node.get("relay_parents"):
+            continue
+        if node.get("long_haul"):
+            continue
+        chain, current = [], node
+        while current and current.get("relay_parents"):
+            parent = current["relay_parents"][0]
+            if parent in chain:
+                break
+            chain.append(parent)
+            current = nodes.get(parent)
+        out.setdefault(node["region"], {})[name] = chain
+    return out
 
 
 def read_hosts(api: "Api", state_path: pathlib.Path, state: dict) -> dict:
