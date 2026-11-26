@@ -655,11 +655,11 @@ class Egress(iso.Iso):
             command = (f"mkdir -p {remote} && cd {remote} && python3 {REMOTE}/burst.py {dest_text} "
                        f"{WINDOW_S} {pace} {remote}/burst-send.txt >burst.err 2>&1")
         else:
-            command = (f"mkdir -p {remote} && cd {remote} && "
+            command = (f"mkdir -p {remote} && cd {remote} && {{ "
                        + " & ".join(f"iperf3 -u -c {address} -p {port} -b {item['mbit']:.0f}M -l 1316 "
                                     f"-t {WINDOW_S} -i 1 -J --pacing-timer 1000 "
                                     f">iperf-{sink}-{index}.json 2>&1" for sink, address, port, index in dests)
-                       + " & wait")
+                       + " & wait; }")
         entry = {"gen_command": command, "gen_dests": dests,
                  "window_from_unix": round(self.clock(), 3)}
         self.runner.ssh(sender, command, timeout=WINDOW_S + 120, check=False, what=command)
