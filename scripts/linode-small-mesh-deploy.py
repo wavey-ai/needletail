@@ -572,15 +572,22 @@ DEFAULT_SETTINGS = {
     # The heavy egress plan (tools6; scripts/egress_plan.py): each node's
     # planned egress at the heaviest stream, rate x (children fed in full +
     # plan_repair_share x children fed repair only + plan_edge_viewers on an
-    # edge), against its plan's max_heavy_egress_mbit ({plan: Mbit/s} over
-    # 600 g6-dedicated-2, 1200 -4, 2400 -8). None: the topology file's key
-    # of the same name, else 247 Mbit/s, 0.2 and 2. `plan` prints it and
+    # edge). The limit judged is each node's PUBLIC egress (children over
+    # the public network and an edge's viewers; same-site children go over
+    # the VLAN) against its region's max_public_egress_mbit (gb-lon 500,
+    # elsewhere 750: cmpd9's measured figures, .resilient/reports/
+    # cmpd9-analysis.md section 1: a London node's public NIC dips at
+    # >= ~0.9 Gbit/s whatever its plan size), lowered by a per-plan
+    # max_heavy_egress_mbit ({plan: Mbit/s}) only when one is given. None:
+    # the topology file's key of the same name, else 247 Mbit/s, 0.2, 2
+    # and the region limits. `plan` prints it and
     # refuses a node over its limit (--allow-egress-over); push and restart
     # print it; status shows each node's measured egress beside it.
     "plan_stream_mbit": None,
     "plan_repair_share": None,
     "plan_edge_viewers": None,
     "max_heavy_egress_mbit": None,
+    "max_public_egress_mbit": None,
     # The send path (av-mesh send240, integration 6), rendered on every mesh
     # service so that the lab's record shows them:
     # - send_defer_ms, send_defer_mb: --send-defer-ms (200, the binary's
@@ -595,16 +602,22 @@ DEFAULT_SETTINGS = {
     # - edge_pull_budget_mbit: --edge-pull-budget-mbit (48, the binary's
     #   default: what an edge may pull over the cache mesh).
     # - heavy_egress_max_mbps: an edge's --heavy-egress-max-mbps (place240's
-    #   cap of its heavy sessions' bytes). "plan" (the default) takes the
-    #   egress plan's limit of the edge's Linode plan (max_heavy_egress_mbit:
-    #   600 on a g6-dedicated-2, the binary's default), so placement and the
-    #   egress plan agree; a number sets it; None renders nothing.
+    #   cap of its heavy sessions' bytes, counted at wire rate since place3).
+    #   "plan" (the default) takes the egress plan's limit of the edge: its
+    #   region's public egress (500 in gb-lon, 750 elsewhere, cmpd9), lowered
+    #   by a per-plan limit when one is given, so placement and the egress
+    #   plan agree; a number sets it on every edge; None renders nothing.
+    # - heavy_budget_percent, heavy_reserve_permille_per_cpu: place3's heavy
+    #   budget on an edge, cpus x 1000 x 85 % less the reserve (0 since
+    #   place3: 1,700 on a 2-vCPU edge), rendered so the record shows it.
     "send_defer_ms": 200,
     "send_defer_mb": "auto",
     "send_pacing": 0,
     "send_pacing_floor_mbit": None,
     "edge_pull_budget_mbit": 48,
     "heavy_egress_max_mbps": "plan",
+    "heavy_budget_percent": 85,
+    "heavy_reserve_permille_per_cpu": 0,
     # CPU admission (av-mesh rm/cpuadmit, integration 6), rendered on every
     # mesh service so that the record shows it: --cpu-admit (on), the term
     # full at --cpu-admit-cpus-full-percent 80 of the node's CPUs (softirq
@@ -2933,12 +2946,21 @@ def send_path_args(node: dict, settings: dict) -> list[str]:
     cap = settings.get("heavy_egress_max_mbps")
     if node.get("role") == "edge" and cap is not None:
         if cap == "plan":
-            limits = egress_plan.parse_limits(settings.get("max_heavy_egress_mbit"))
-            limit = limits.get(str(node.get("type") or ""))
+            plan_settings = egress_plan.settings_from(None, {
+                key: settings.get(key) for key in ("max_heavy_egress_mbit",
+                                                   "max_public_egress_mbit")})
+            limit, _ = egress_plan.node_limit(node, plan_settings)
             if limit is not None:
                 out += ["--heavy-egress-max-mbps", str(int(limit))]
         else:
             out += ["--heavy-egress-max-mbps", str(whole(cap, "heavy_egress_max_mbps"))]
+    if node.get("role") == "edge":
+        for key in ("heavy_budget_percent", "heavy_reserve_permille_per_cpu"):
+            value = settings.get(key)
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(f"{key}={value!r} is not a whole number")
+                out += ["--" + key.replace("_", "-"), str(value)]
     return out
 
 

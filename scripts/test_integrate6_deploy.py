@@ -98,15 +98,27 @@ class Defaults(merged.Base):
         state, args = self.render()
         edges = [name for name, node in state["nodes"].items() if node["role"] == "edge"]
         self.assertTrue(edges)
+        # cmpd9 (cmpd9-analysis.md section 1): the edge's region's public
+        # egress, 500 for a London (gb-lon) edge of any size, 750 elsewhere.
         for name in edges:
-            limit = deploy.egress_plan.DEFAULT_LIMITS_MBIT[state["nodes"][name]["type"]]
-            self.assertEqual(merged.value_of(args[name], "--heavy-egress-max-mbps"),
-                             str(int(limit)), name)
+            limit = "500" if state["nodes"][name]["region"] == "gb-lon" else "750"
+            self.assertEqual(merged.value_of(args[name], "--heavy-egress-max-mbps"), limit, name)
+            # place3's heavy budget, explicit: 85 % of the CPUs, no reserve.
+            self.assertEqual(merged.value_of(args[name], "--heavy-budget-percent"), "85", name)
+            self.assertEqual(merged.value_of(args[name], "--heavy-reserve-permille-per-cpu"),
+                             "0", name)
+        self.assertTrue(any(state["nodes"][name]["region"] == "gb-lon" for name in edges))
+        self.assertTrue(any(state["nodes"][name]["region"] != "gb-lon" for name in edges))
         for name, node in state["nodes"].items():
             if node["role"] != "edge" and name in args:
                 self.assertNotIn("--heavy-egress-max-mbps", args[name], name)
         _state, given = self.render(["heavy_egress_max_mbps=640"])
         self.assertEqual(merged.value_of(given[edges[0]], "--heavy-egress-max-mbps"), "640")
+        # The region limits are a setting.
+        _state, raised = self.render(["max_public_egress_mbit=gb-lon=600,*=800"])
+        for name in edges:
+            limit = "600" if state["nodes"][name]["region"] == "gb-lon" else "800"
+            self.assertEqual(merged.value_of(raised[name], "--heavy-egress-max-mbps"), limit)
 
     def test_pacing_renders_k_and_puts_fq_where_the_host_qdisc_has_none(self):
         state, args = self.render(["send_pacing=4"])

@@ -1176,7 +1176,10 @@ def create_lab(args: argparse.Namespace) -> None:
         "egress_plan": {"settings": {key: value for key, value in planned["settings"].items()
                                      if key != "max_heavy_egress_mbit"},
                         "allowed_over": planned["over"],
-                        "nodes": {name: {"mbit": item["mbit"], "limit": item["limit"]}
+                        "nodes": {name: {"mbit": item["mbit"],
+                                         "public_mbit": item.get("public_mbit"),
+                                         "limit": item["limit"],
+                                         "limit_by": item.get("limit_by")}
                                   for name, item in planned["nodes"].items()}},
     }
     with state_lock(state_path):
@@ -3669,9 +3672,10 @@ def egress_options(parser: argparse.ArgumentParser) -> None:
                         help="the heaviest stream the lab is planned for, Mbit/s (default: the "
                              "topology's plan_stream_mbit, else 247)")
     parser.add_argument("--allow-egress-over", action="store_true",
-                        help="go on when a node's planned heavy egress passes its plan's "
-                             "limit (max_heavy_egress_mbit: 600 g6-dedicated-2, 1200 -4, "
-                             "2400 -8); the nodes are printed")
+                        help="go on when a node's planned public heavy egress passes its "
+                             "limit (max_public_egress_mbit: 500 in gb-lon, 750 elsewhere, "
+                             "cmpd9; a per-plan max_heavy_egress_mbit only when given); the "
+                             "nodes are printed")
 
 
 def build_parser() -> argparse.ArgumentParser:

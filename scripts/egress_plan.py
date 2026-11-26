@@ -10,9 +10,18 @@ node's planned heavy egress is
     rate x (children fed in full + repair share x children fed repair only
             + expected heavy viewers or readers, on an edge)
 
-and it must stay within its plan's limit (`max_heavy_egress_mbit`: 600 for
-a g6-dedicated-2, 1200 for -4, 2400 for -8; cmpd8-edge-analysis: "keep a
-guest's heavy egress <= ~600 Mb/s until the NIC stalls are explained").
+and it must stay within its region's public-egress limit
+(`max_public_egress_mbit`: 500 Mbit/s for a London node, gb-lon, of any
+plan size, 750 elsewhere). cmpd9 (26 Nov, .resilient/reports/
+cmpd9-analysis.md, section 1 "Planning figure"): London's public NIC dips
+4-9 s about once a minute whenever a node sends >= ~0.9 Gbit/s, below the
+guest; London d4 forwarders were clean at 619-635 Mbit/s and blocked at
+905-980, London d2 edges clean to 529 and blocked from 545, edges elsewhere
+clean at 776-823; a bigger plan bought nothing on the network. The lead set
+500 for London and 750 elsewhere until the London egress lab measures the
+limit. A per-plan limit (`max_heavy_egress_mbit`, {plan: Mbit/s}) applies
+on top only when a setting or the topology gives one (cmpd8's 600 for a
+g6-dedicated-2, 1200 for -4, 2400 for -8 are no longer the defaults).
 
 Who feeds whom follows the deploy tool exactly (linode-small-mesh-deploy.py
 relay_tree and fast_plane_feed; test_egress_plan checks the two agree):
@@ -44,6 +53,8 @@ DEFAULT_REPAIR_SHARE = 0.2
 # Heavy viewers or readers an edge is planned for (a UDP 4K viewer or an
 # LL-HLS 4K reader each send the stream once).
 DEFAULT_EDGE_VIEWERS = 2
+# cmpd8's per-plan limits, now applied only when given explicitly
+# (parse_limits(..., defaults=True) still returns them for old callers).
 DEFAULT_LIMITS_MBIT = {
     "g6-dedicated-2": 600.0,
     "g6-dedicated-4": 1200.0,
@@ -51,6 +62,13 @@ DEFAULT_LIMITS_MBIT = {
     "g6-dedicated-16": 4800.0,
     "g6-dedicated-32": 9600.0,
 }
+# Public egress a node may be planned to send, by Linode region ("*": every
+# other region). cmpd9-analysis.md section 1: London's public NIC dips at
+# >= ~0.9 Gbit/s whatever the plan size; clean figures 529-635 in London,
+# 776-823 elsewhere. The lead's figures until the London egress lab: 500
+# for gb-lon, 750 elsewhere. A setting or the topology overrides
+# (`max_public_egress_mbit`: {region: Mbit/s} or "gb-lon=500,*=750").
+DEFAULT_PUBLIC_EGRESS_MBIT = {"gb-lon": 500.0, "*": 750.0}
 MESH_ROLES = ("contributor", "backbone", "distributor", "edge")
 
 
@@ -87,6 +105,44 @@ def parse_limits(value, defaults: bool = True) -> dict[str, float]:
     return limits
 
 
+def parse_regions(value, defaults: bool = True) -> dict[str, float]:
+    """`max_public_egress_mbit`: a {region: Mbit/s} map ("*" for every
+    other region), or "region=mbit,..." text; merged over the defaults
+    (with `defaults`), else alone."""
+    limits = dict(DEFAULT_PUBLIC_EGRESS_MBIT) if defaults else {}
+    if value in (None, "", {}):
+        return limits
+    if isinstance(value, str):
+        pairs = {}
+        for piece in value.split(","):
+            if not piece.strip():
+                continue
+            if "=" not in piece:
+                raise ValueError(f"max_public_egress_mbit: {piece!r} is not region=mbit")
+            region, mbit = piece.split("=", 1)
+            pairs[region.strip()] = mbit
+        value = pairs
+    if not isinstance(value, dict):
+        raise ValueError("max_public_egress_mbit is not a map of region to Mbit/s")
+    for region, mbit in value.items():
+        limits[str(region)] = _number(mbit, f"max_public_egress_mbit[{region}]", 1.0)
+    return limits
+
+
+def node_limit(node: dict, settings: dict) -> tuple[float | None, str]:
+    """A node's planned egress limit and where it comes from: its region's
+    public-egress limit, lowered by a per-plan limit when one was given."""
+    regions = settings.get("max_public_egress_mbit") or DEFAULT_PUBLIC_EGRESS_MBIT
+    region = str(node.get("region") or "")
+    limit = regions.get(region, regions.get("*"))
+    reason = f"region {region or '?'}" if region in regions else "region *"
+    plans = settings.get("max_heavy_egress_mbit") or {}
+    by_plan = plans.get(str(node.get("type") or ""))
+    if by_plan is not None and (limit is None or by_plan < limit):
+        limit, reason = by_plan, f"plan {node.get('type')}"
+    return limit, reason
+
+
 def settings_from(topology: dict | None = None, settings: dict | None = None) -> dict:
     """The plan's settings: a deploy setting given (not None) first, then the
     topology file's key of the same name, then the default."""
@@ -107,9 +163,14 @@ def settings_from(topology: dict | None = None, settings: dict | None = None) ->
                                      "plan_repair_share"),
         "plan_edge_viewers": _number(pick("plan_edge_viewers", DEFAULT_EDGE_VIEWERS),
                                      "plan_edge_viewers"),
+        # Per-plan limits only when given (cmpd9: the plan size bought
+        # nothing on the network).
         "max_heavy_egress_mbit": {
-            **parse_limits(topology.get("max_heavy_egress_mbit")),
+            **parse_limits(topology.get("max_heavy_egress_mbit"), defaults=False),
             **parse_limits(settings.get("max_heavy_egress_mbit"), defaults=False)},
+        "max_public_egress_mbit": {
+            **parse_regions(topology.get("max_public_egress_mbit")),
+            **parse_regions(settings.get("max_public_egress_mbit"), defaults=False)},
     }
 
 
@@ -202,7 +263,15 @@ def plan(nodes: list[dict], settings: dict, mode: str = "merged", fast_plane: bo
            for name, entry in feeds(nodes, mode, fast_plane, slots).items()}
     rate = settings["plan_stream_mbit"]
     share = settings["plan_repair_share"]
-    limits = settings["max_heavy_egress_mbit"]
+    by_name = {node["name"]: node for node in nodes}
+
+    def private(node: dict, child: str) -> bool:
+        # The deploy's link_addresses: a child of the same site, both on its
+        # VLAN, is sent to over the VLAN, not the public NIC.
+        other = by_name.get(child) or {}
+        return (node.get("site") == other.get("site") and bool(node.get("vlan_ipv4"))
+                and bool(other.get("vlan_ipv4")))
+
     out: dict[str, dict] = {}
     for node in sorted(present, key=lambda item: item["name"]):
         if node.get("role") not in MESH_ROLES:
@@ -211,12 +280,21 @@ def plan(nodes: list[dict], settings: dict, mode: str = "merged", fast_plane: bo
         viewers = settings["plan_edge_viewers"] if node["role"] == "edge" else 0
         units = len(entry["full"]) + share * len(entry["repair"]) + viewers
         mbit = round(rate * units, 1)
-        limit = limits.get(node.get("type") or "")
+        # The public share is judged (cmpd9: the public NIC dips; the VLAN
+        # never blocked): children over the public network and an edge's
+        # viewers, who are outside the lab's VLAN.
+        public_units = (sum(1 for child in entry["full"] if not private(node, child))
+                        + share * sum(1 for child in entry["repair"] if not private(node, child))
+                        + viewers)
+        public = round(rate * public_units, 1)
+        limit, reason = node_limit(node, settings)
         out[node["name"]] = {
             "role": node["role"], "type": node.get("type"), "site": node.get("site"),
+            "region": node.get("region"),
             "full": entry["full"], "repair": entry["repair"], "viewers": viewers,
-            "units": round(units, 3), "mbit": mbit, "limit": limit,
-            "over": limit is not None and mbit > limit + 1e-9}
+            "units": round(units, 3), "mbit": mbit, "public_mbit": public,
+            "limit": limit, "limit_by": reason,
+            "over": limit is not None and public > limit + 1e-9}
     return {"nodes": out, "over": [name for name, item in out.items() if item["over"]],
             "settings": {**settings, "mode": mode, "fast_plane": fast_plane,
                          "include_slots": include_slots}}
@@ -260,7 +338,8 @@ def lines(planned: dict, measured: dict | None = None) -> list[str]:
         limit = "-" if item["limit"] is None else f"{item['limit']:.0f}"
         line = (f"  {name:<18} {item['role']:<12} {item.get('type') or '-':<16} "
                 f"full {len(item['full']):>2} repair {len(item['repair']):>2} "
-                f"viewers {item['viewers']:g}  planned {item['mbit']:>7.1f} / {limit:>5} Mbit/s")
+                f"viewers {item['viewers']:g}  planned {item['mbit']:>7.1f} "
+                f"(public {item.get('public_mbit', item['mbit']):>7.1f}) / {limit:>5} Mbit/s")
         if measured is not None:
             sent = measured.get(name)
             line += ("  measured -" if not sent
@@ -276,9 +355,11 @@ def refusal(planned: dict, flag: str = "--allow-egress-over") -> str | None:
     if not planned["over"]:
         return None
     items = planned["nodes"]
-    return ("planned heavy egress over the plan's limit on "
-            + ", ".join(f"{name} ({items[name]['type']}: {items[name]['mbit']:.0f} > "
+    return ("planned heavy egress over the node's limit on "
+            + ", ".join(f"{name} ({items[name]['type']}, {items[name].get('limit_by')}: public "
+                        f"{items[name].get('public_mbit', items[name]['mbit']):.0f} > "
                         f"{items[name]['limit']:.0f} Mbit/s; {len(items[name]['full'])} full, "
                         f"{len(items[name]['repair'])} repair, {items[name]['viewers']:g} viewers)"
                         for name in planned["over"])
-            + f"; fewer children per forwarder or a larger plan, or {flag}")
+            + f"; fewer children per forwarder (a larger plan does not raise a public-egress "
+              f"limit: cmpd9), or {flag}")
