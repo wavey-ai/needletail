@@ -5610,8 +5610,9 @@ class LinodeOps(mesh_ops.Ops):
         return self._plans[key]
 
     def in_service(self, settings: dict) -> dict:
-        return active_state(self.full, {**settings, "standby_edges": [],
-                                        "standby_distributors": []})
+        # Every edge with the others in service (a node taken in restarts
+        # nothing); a held-out distributor is out of the compiled program.
+        return active_state(self.full, {**settings, "standby_edges": []})
 
     def rendered(self, settings: dict, mesh_key: str | None, contrib_key: str | None) -> dict:
         cache = (json.dumps(settings, sort_keys=True, default=str), mesh_key, contrib_key)
@@ -5941,9 +5942,10 @@ class LinodeOps(mesh_ops.Ops):
             # Rendered here, not in the workers: RENDER_BINARIES is one
             # module global.
             plans: dict[str, tuple | None] = {}
+            held_distributors = set(standby_distributors(self.settings))
             for node in group:
                 name = node["name"]
-                if role in WARM_ONLY_ROLES:
+                if role in WARM_ONLY_ROLES or name in held_distributors:
                     plans[name] = None
                     continue
                 build = (builds or {}).get(mesh_ops.ROLE_TIER[role])
