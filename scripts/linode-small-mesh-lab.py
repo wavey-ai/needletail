@@ -733,6 +733,16 @@ def run_plan_problems(topology: dict) -> list[str]:
                     or node.get("role") not in ("distributor", "edge")):
                 problems.append(f"run_plan: {site}'s viewer entry {name} is not a mesh node of "
                                 f"{site}")
+    # Each region's UDP 4K viewers within what its edges are planned for at
+    # the lane's wire rate (one a London edge at 247, two a far edge), so
+    # that the run asks no more than placement will admit.
+    if plan.get("udp_viewer_entries"):
+        fits = egress_plan.site_viewers(egress_plan.topology_plan(topology))
+        for site, entries in sorted((plan.get("udp_viewer_entries") or {}).items()):
+            if isinstance(entries, list) and len(entries) > fits.get(site, 0):
+                problems.append(f"run_plan: {site} asks {len(entries)} UDP 4K viewers, its "
+                                f"edges are planned for {fits.get(site, 0)} at the lane's wire "
+                                "rate")
     least = plan.get("crowd_load_hosts_min")
     if least:
         sites = {node["site"] for node in nodes.values()

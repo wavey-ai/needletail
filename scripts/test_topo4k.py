@@ -13,6 +13,7 @@ python3 -m unittest scripts/test_topo4k.py"""
 
 from __future__ import annotations
 
+import copy
 import argparse
 import importlib.util
 import io
@@ -74,6 +75,19 @@ def topology_state(topology: dict) -> dict:
 
 
 class Plan(unittest.TestCase):
+    def test_the_run_plan_asks_no_more_viewers_than_the_edges_fit(self):
+        """Integration 7: a 4K viewer is planned at the lane's wire rate
+        (288 at 247), so London's two edges fit one each: two UDP viewers
+        pass, three are refused."""
+        topology = load(LK2)
+        self.assertEqual(lab_tool.run_plan_problems(topology), [])
+        more = copy.deepcopy(topology)
+        more["run_plan"]["udp_viewer_entries"]["london"] = ["lon-dist-a", "lon-dist-b",
+                                                            "lon-edge-1"]
+        problems = lab_tool.run_plan_problems(more)
+        self.assertTrue(any("london asks 3 UDP 4K viewers, its edges are planned for 2" in p
+                            for p in problems), problems)
+
     def test_every_node_within_its_public_and_vlan_limits(self):
         planned = egress_plan.topology_plan(load(LK2))
         self.assertEqual(planned["over"], [])
@@ -89,9 +103,15 @@ class Plan(unittest.TestCase):
             self.assertEqual((len(nodes[name]["full"]), len(nodes[name]["repair"])), (3, 3))
         self.assertEqual((nodes["contrib-lon"]["public_mbit"], nodes["contrib-lon"]["vlan_mbit"]),
                          (0.0, 543.4))
-        # London's edges: fed over the VLAN, their viewers 494 of 500.
-        self.assertEqual((nodes["lon-edge-1"]["public_mbit"], nodes["lon-edge-1"]["limit"]),
-                         (494.0, 500.0))
+        # London's edges: fed over the VLAN; ONE viewer at the lane's wire
+        # rate (288 of 500: two, 576, would not fit), a far edge two.
+        self.assertEqual((nodes["lon-edge-1"]["public_mbit"], nodes["lon-edge-1"]["limit"],
+                          nodes["lon-edge-1"]["viewers"]), (288.0, 500.0, 1))
+        self.assertEqual((nodes["new-edge-1"]["public_mbit"], nodes["new-edge-1"]["viewers"]),
+                         (576.0, 2))
+        # Each region's two UDP viewers fit what its edges are planned for.
+        self.assertEqual(egress_plan.site_viewers(planned),
+                         {"london": 2, "newyork": 4, "tokyo": 4, "sydney": 4})
         for name in FAR:
             self.assertEqual((nodes[name]["public_mbit"], nodes[name]["vlan_mbit"]),
                              (0.0, 296.4), name)

@@ -100,7 +100,8 @@ class Plan(unittest.TestCase):
         self.assertIn("--allow-egress-over", refused)
         # The regional forwarders and the edges (two heavy viewers) pass.
         self.assertAlmostEqual(planned["nodes"]["new-dist-a"]["mbit"], 296.4)
-        self.assertAlmostEqual(planned["nodes"]["new-edge-1"]["mbit"], 494.0)
+        # Two viewers at the lane's wire rate (288 each at 247).
+        self.assertAlmostEqual(planned["nodes"]["new-edge-1"]["mbit"], 576.0)
         self.assertAlmostEqual(planned["nodes"]["contrib-lon"]["mbit"], 543.4)
 
     def test_the_4k_topologies_are_refused_on_london_s_first_hop_at_247(self):
@@ -322,14 +323,22 @@ class DeployPlan(unittest.TestCase):
         # Standby edges are planned (they can be started); slots are not.
         self.assertIn("lon-edge-4", planned["nodes"])
         self.assertNotIn("lon-edge-5", planned["nodes"])
-        # At 333 London's edges (two viewers, 666 public) pass 500 too;
-        # New York's (666) stay within 750.
+        # An edge plans the viewers its limit fits at the lane's wire rate
+        # (288/247 of the stream): at 247 a London edge one (288 <= 500), a
+        # New York edge two (576 <= 750); at 333 one each (388); past 428
+        # not even one fits a London edge (its 500), which is then over.
+        planned = deploy.lab_egress_plan(state, settings)
+        self.assertEqual((planned["nodes"]["lon-edge-1"]["viewers"],
+                          planned["nodes"]["new-edge-1"]["viewers"]), (1, 2))
         settings["plan_stream_mbit"] = 333
+        planned = deploy.lab_egress_plan(state, settings)
+        self.assertEqual((planned["nodes"]["lon-edge-1"]["viewers"],
+                          planned["nodes"]["new-edge-1"]["viewers"]), (1, 1))
+        self.assertNotIn("lon-edge-1", planned["over"])
+        settings["plan_stream_mbit"] = 450
         over = deploy.lab_egress_plan(state, settings)["over"]
         self.assertIn("lon-edge-1", over)
         self.assertNotIn("new-edge-1", over)
-        settings["plan_stream_mbit"] = 420
-        self.assertIn("new-edge-1", deploy.lab_egress_plan(state, settings)["over"])
         self.assertIn("plan_stream_mbit", deploy.DEFAULT_SETTINGS)
         self.assertEqual(deploy.parse_overrides(["plan_stream_mbit=320"]),
                          {"plan_stream_mbit": 320})

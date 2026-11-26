@@ -53,6 +53,14 @@ DEFAULT_REPAIR_SHARE = 0.2
 # Heavy viewers or readers an edge is planned for (a UDP 4K viewer or an
 # LL-HLS 4K reader each send the stream once).
 DEFAULT_EDGE_VIEWERS = 2
+# A heavy viewer's egress at the edge, as a multiple of the stream's media
+# rate: the UDP fast lane's wire rate with its base repair and headers
+# (teeperf2's check, 26 Nov: about 288 Mbit/s for a 247 Mbit/s viewer; the
+# client's 30 % repair request never reached the wire). An edge plans the
+# viewers its viewer-egress limit fits at this rate, at most
+# plan_edge_viewers: a London edge (500) one viewer at 247, a far edge (750)
+# two. Setting or topology key `plan_viewer_wire_factor`.
+DEFAULT_VIEWER_WIRE_FACTOR = 288.0 / 247.0
 # cmpd8's per-plan limits, now applied only when given explicitly
 # (parse_limits(..., defaults=True) still returns them for old callers).
 DEFAULT_LIMITS_MBIT = {
@@ -189,6 +197,9 @@ def settings_from(topology: dict | None = None, settings: dict | None = None) ->
                                      "plan_repair_share"),
         "plan_edge_viewers": _number(pick("plan_edge_viewers", DEFAULT_EDGE_VIEWERS),
                                      "plan_edge_viewers"),
+        "plan_viewer_wire_factor": _number(pick("plan_viewer_wire_factor",
+                                                DEFAULT_VIEWER_WIRE_FACTOR),
+                                           "plan_viewer_wire_factor", 1.0),
         # Per-plan limits only when given (cmpd9: the plan size bought
         # nothing on the network).
         "max_heavy_egress_mbit": {
@@ -317,18 +328,20 @@ def plan(nodes: list[dict], settings: dict, mode: str = "merged", fast_plane: bo
         if node.get("role") not in MESH_ROLES:
             continue
         entry = fed.get(node["name"], {"full": [], "repair": []})
-        viewers = settings["plan_edge_viewers"] if node["role"] == "edge" else 0
-        units = len(entry["full"]) + share * len(entry["repair"]) + viewers
+        limit, reason = node_limit(node, settings)
+        factor = settings.get("plan_viewer_wire_factor", DEFAULT_VIEWER_WIRE_FACTOR)
+        viewers = edge_viewers(node, settings, limit) if node["role"] == "edge" else 0
+        # Viewers count at the lane's wire rate (factor x the media rate).
+        units = len(entry["full"]) + share * len(entry["repair"]) + viewers * factor
         mbit = round(rate * units, 1)
         # The public share is judged (cmpd9: the public NIC dips; the VLAN
         # never blocked): children over the public network and an edge's
         # viewers, who are outside the lab's VLAN.
         public_units = (sum(1 for child in entry["full"] if not private(node, child))
                         + share * sum(1 for child in entry["repair"] if not private(node, child))
-                        + viewers)
+                        + viewers * factor)
         public = round(rate * public_units, 1)
         vlan = round(mbit - public, 1)
-        limit, reason = node_limit(node, settings)
         vlan_limit = settings.get("max_vlan_egress_mbit", DEFAULT_VLAN_EGRESS_MBIT)
         over_by = ([f"public {public:.0f} > {limit:.0f}"]
                    if limit is not None and public > limit + 1e-9 else [])
@@ -344,6 +357,29 @@ def plan(nodes: list[dict], settings: dict, mode: str = "merged", fast_plane: bo
     return {"nodes": out, "over": [name for name, item in out.items() if item["over"]],
             "settings": {**settings, "mode": mode, "fast_plane": fast_plane,
                          "include_slots": include_slots}}
+
+
+def edge_viewers(node: dict, settings: dict, limit: float | None) -> int:
+    """The heavy viewers an edge is planned for: as many as its viewer
+    egress limit fits at the lane's wire rate (plan_viewer_wire_factor x the
+    stream), at most plan_edge_viewers, at least one (an edge that fits none
+    is over its limit)."""
+    most = int(settings["plan_edge_viewers"])
+    if limit is None:
+        return most
+    each = settings["plan_stream_mbit"] * settings.get("plan_viewer_wire_factor",
+                                                       DEFAULT_VIEWER_WIRE_FACTOR)
+    fits = int((limit + 1e-9) // each) if each > 0 else most
+    return max(1, min(most, fits))
+
+
+def site_viewers(planned: dict) -> dict[str, int]:
+    """Heavy viewers a site's edges are planned for, together."""
+    out: dict[str, int] = {}
+    for item in planned["nodes"].values():
+        if item["role"] == "edge":
+            out[item["site"]] = out.get(item["site"], 0) + int(item["viewers"])
+    return out
 
 
 def topology_nodes(topology: dict) -> tuple[list[dict], set[str]]:
