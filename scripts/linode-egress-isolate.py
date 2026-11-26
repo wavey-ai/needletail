@@ -142,6 +142,16 @@ CELLS = (
     ("F2-c4-p4", "F2", "mesh", "247", ("new", "tok", "syd", "ams"), 4),
     ("G-F2-burst4", "F2", "burst", "247", ("new", "tok", "syd", "ams"), 0),
 )
+# Cells added during egr11260339, run by `cells`: send_pacing in this build
+# keeps each socket's first rate (its measured egress reads 0), so pacing is
+# tested with the generator's own SO_MAX_PACING_RATE at 4x per socket; and
+# 164 at three children (the egress of two children at 247).
+EXTRA_CELLS = (
+    ("G-F4-burst4-p4", "F4", "burst", "247", ("new", "tok", "syd", "ams"), 4),
+    ("F4-c3-164", "F4", "mesh", "164", ("new", "tok", "syd"), 0),
+    ("G-F4-burst3", "F4", "burst", "247", ("new", "tok", "syd"), 0),
+    ("F4-c2-again", "F4", "mesh", "247", ("new", "tok"), 0),
+)
 CELL_EXPECTED_S = 40 + LEAD_S + WINDOW_S + 25
 
 # The sender's 100 ms sampler (python3 on F2, F4 and the contributor).
@@ -816,7 +826,7 @@ def command_cells(args: argparse.Namespace) -> None:
     lab = existing(args)
     lab.up_started = float(lab.record.get("up_started_unix") or lab.record.get("created_unix")
                            or time.time())
-    by_name = {spec[0]: spec for spec in CELLS}
+    by_name = {spec[0]: spec for spec in CELLS + EXTRA_CELLS}
     for name in args.names.split(","):
         if name not in by_name:
             sys.exit(f"no cell {name}: " + ", ".join(by_name))
