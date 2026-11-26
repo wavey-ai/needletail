@@ -215,6 +215,13 @@ class SenderStart(unittest.TestCase):
         with self.assertRaises(bench.lab.LabError):
             bench.lab.start_sources(1, video=False, audio=None, sender_start="fast")
 
+    def test_held_runs_start_realtime_unless_told(self):
+        parse = lambda *extra: bench.build_parser().parse_args(["--name", "t", *extra])
+        self.assertEqual(bench.sender_start(parse("--held-sessions", "3")), "realtime")
+        self.assertEqual(bench.sender_start(parse("--held-sessions", "3", "--sender-start", "probe")),
+                         "probe")
+        self.assertEqual(bench.sender_start(parse()), "probe")
+
 
 class FreshFeed(unittest.TestCase):
     """A pass on a kept lab (--no-up) stops the last pass's 4K feed before

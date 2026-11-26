@@ -268,7 +268,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "holds ~660 ms and sends those frames 1-3 ms apart at each "
                              "start) or realtime (-probesize 32 -analyzeduration 0 -fflags "
                              "nobuffer: every frame at its due time), as the referee's "
-                             "compare-run --sender-start; default probe")
+                             "compare-run --sender-start; default realtime with --held-sessions "
+                             "above 1, else probe")
     parser.add_argument("--held-sessions", type=int, default=0, metavar="N",
                         help="the clients run through N sessions of --seconds each, held: "
                              "between sessions only the 4K video sender restarts (a new "
@@ -602,7 +603,12 @@ def sender_start(args) -> str:
     """How the referee-clip 4K sender starts (--sender-start): "probe"
     (ffmpeg's input probe, a catch-up burst of ~17 frames at each start) or
     "realtime" (probe off, every frame at its due time)."""
-    return getattr(args, "sender_start", None) or "probe"
+    given = getattr(args, "sender_start", None)
+    if given:
+        return given
+    # Held runs start without the probe's catch-up burst (lead, 26 Nov: the
+    # referee's --sender-start realtime, checked in the lab: int8-sender-r2).
+    return "realtime" if (getattr(args, "held_sessions", 0) or 0) > 1 else "probe"
 
 
 def stop_video_source(wait_s: float = 5.0) -> None:
