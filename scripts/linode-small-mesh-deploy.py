@@ -7754,7 +7754,10 @@ role = sys.argv[4] if len(sys.argv) > 4 else "mesh"
 # The hop journal drained every this many seconds into hops-*.ndjson.gz
 # beside the samples (0: off). cmpd9's /api/hops at collect held only the
 # ring's last two minutes; a drain from a cursor keeps the whole lab.
-hops_every = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+try:
+    hops_every = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+except ValueError:
+    hops_every = 0.0
 hops_out = out.replace("memory-", "hops-").replace(".ndjson", ".ndjson.gz")
 hops_since = 0
 FAST_FIELDS = @FAST_FIELDS@
