@@ -179,8 +179,14 @@ class Shape(unittest.TestCase):
         new, old = load(LK2)["nodes"], load(LK1)["nodes"]
         self.assertEqual((len(new), len(old)), (35, 31))
         cost = lambda nodes: round(sum(PRICES[node["type"]] for node in nodes), 3)  # noqa: E731
-        self.assertEqual((cost(new), cost(old)), (2.16, 2.052))
-        self.assertIn("NEEDLETAIL_LINODE_MAX_HOURLY_USD=2.20", load(LK2)["description"])
+        # Lead, 26 Nov: each region's edge-1 a g6-dedicated-4 (+$0.216/h).
+        self.assertEqual((cost(new), cost(old)), (2.376, 2.052))
+        self.assertIn("NEEDLETAIL_LINODE_MAX_HOURLY_USD=2.40", load(LK2)["description"])
+        edges = {node["name"]: node["type"] for node in new if node["role"] == "edge"}
+        self.assertEqual({name for name, kind in edges.items() if kind == "g6-dedicated-4"},
+                         {"lon-edge-1", "new-edge-1", "tok-edge-1", "syd-edge-1"})
+        self.assertEqual({kind for name, kind in edges.items() if name.endswith("-edge-2")},
+                         {"g6-dedicated-2"})
         # The lab tool's node ceiling holds it; its hourly default does not.
         self.assertLessEqual(len(new), 40)
 
@@ -197,6 +203,14 @@ class Shape(unittest.TestCase):
         problems = lab_tool.run_plan_problems(broken)
         self.assertTrue(any("tokyo" in item and "two different" in item for item in problems))
         self.assertTrue(any("load hosts" in item for item in problems))
+        # The run plan says each region's two UDP viewers land one on each edge.
+        self.assertEqual(topology["run_plan"]["udp_viewer_edges"]["london"],
+                         ["lon-edge-1", "lon-edge-2"])
+        broken = json.loads(json.dumps(topology))
+        broken["run_plan"]["udp_viewer_edges"]["sydney"] = ["syd-edge-1", "syd-dist-a"]
+        problems = lab_tool.run_plan_problems(broken)
+        self.assertTrue(any("syd-dist-a is not an edge of sydney" in item for item in problems),
+                        problems)
 
 
 class Deploy(unittest.TestCase):

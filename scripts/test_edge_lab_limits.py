@@ -951,6 +951,26 @@ class RealTime(Isolated):
         with self.assertRaises(lab.LabError):
             lab.own_cpu_sets(names, total=32, leave_out=set(), low=8)
 
+    def test_own_wide_gives_an_edge_four_cpus_and_their_quota(self):
+        # Lead, 26 Nov: one edge a site of four CPUs (a g6-dedicated-4)
+        # beside one of two, in the smoothing layout with own_low=4.
+        names = [name for name, role, *_ in lab.NODES if role != "backbone"]
+        left = {"contrib-lon-b", "lon-dist-c", "new-dist-c", "lon-edge-3", "lon-edge-4",
+                "new-edge-3"}
+        sets = lab.own_cpu_sets(names, total=32, leave_out=left, low=4,
+                                wide={"lon-edge-1", "new-edge-1"})
+        self.assertEqual(len(sets["lon-edge-1"]), 4)
+        self.assertEqual(len(sets["lon-edge-2"]), 2)
+        self.assertEqual(len(sets["new-edge-1"]), 4)
+        owned = [cpu for name in names if isinstance(sets.get(name), list)
+                 and name != lab.SOURCE_HOST for cpu in sets[name]]
+        self.assertEqual(len(owned), len(set(owned)))
+        self.assertEqual(sets["_rest"], list(range(sets["_next"], 31)))
+        self.assertGreaterEqual(len(sets["_rest"]), 3)
+        limits = lab.pinned_limits(sets, {})
+        self.assertEqual(limits["lon-edge-1"], {"cpu_percent": 400, "memory_mb": 8192})
+        self.assertNotIn("lon-edge-2", limits)
+
     def test_a_node_setting_that_does_not_take_is_named(self):
         lab.save("sysctls.json", {"net.core.rmem_max": "134217728",
                                   "net.ipv4.udp_mem": "1 2 3"})

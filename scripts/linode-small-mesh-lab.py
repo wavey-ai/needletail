@@ -743,6 +743,18 @@ def run_plan_problems(topology: dict) -> list[str]:
                 problems.append(f"run_plan: {site} asks {len(entries)} UDP 4K viewers, its "
                                 f"edges are planned for {fits.get(site, 0)} at the lane's wire "
                                 "rate")
+    # Each region's two UDP 4K viewers land one on each named edge (lead,
+    # 26 Nov: a 4-vCPU and a 2-vCPU edge measured in one cell): two
+    # different edges of that region.
+    for site, edges in sorted((plan.get("udp_viewer_edges") or {}).items()):
+        if not isinstance(edges, list) or len(edges) != 2 or len(set(edges)) != 2:
+            problems.append(f"run_plan: {site}'s UDP viewers need two different edges, "
+                            f"not {edges!r}")
+            continue
+        for name in edges:
+            node = nodes.get(name)
+            if node is None or node.get("site") != site or node.get("role") != "edge":
+                problems.append(f"run_plan: {site}'s viewer edge {name} is not an edge of {site}")
     least = plan.get("crowd_load_hosts_min")
     if least:
         sites = {node["site"] for node in nodes.values()
