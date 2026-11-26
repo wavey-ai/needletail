@@ -620,6 +620,20 @@ DEFAULT_SETTINGS = {
     "send_defer_mb": "auto",
     "send_pacing": 0,
     "send_pacing_floor_mbit": None,
+    # The contributor's smooth sender (av-contrib rm/smooth): each large
+    # part (more than video_smooth_min_datagrams) leaves both first-hop
+    # lanes evenly over video_smooth_fraction of its duration, a slice every
+    # video_smooth_tick_us (--relay-video-smooth-fraction, -min-datagrams,
+    # -tick-us; 0 is the old pushed send). None renders nothing (the
+    # binary's default); a value is rendered whatever the binary, so the
+    # flags probe refuses one without the flag.
+    "video_smooth_fraction": None,
+    "video_smooth_min_datagrams": None,
+    "video_smooth_tick_us": None,
+    # The forwarder that the merged topology's first forwarders are ordered
+    # by: the site-rank-0 children of every site take it as their primary
+    # (None: the first by name). One of the contributor site's first two.
+    "first_forwarder": None,
     "edge_pull_budget_mbit": 48,
     "heavy_egress_max_mbps": "plan",
     "heavy_budget_percent": 85,
@@ -1180,6 +1194,8 @@ def check_settings(settings: dict) -> None:
     part_plan(settings)
     standby_edges(settings)
     standby_distributors(settings)
+    send_pacing_of(settings)
+    smooth_args(settings)
     repair_switches(settings)
     if settings.get("client_udp_max_subscribers") is not None:
         whole(settings["client_udp_max_subscribers"], "client_udp_max_subscribers")
@@ -1477,15 +1493,50 @@ def class_plan(settings: dict) -> dict:
         raise ValueError(f"host_qdisc {qdisc!r} is not one of {', '.join(HOST_QDISCS)}")
     plan["host_qdisc"] = "none" if baseline else qdisc
     plan["send_pacing"] = send_pacing_of(settings)
-    if plan["host_qdisc"] == "none" and plan["send_pacing"] > 0:
+    if plan["send_pacing"] > 0:
+        # av-mesh paces by departure times, which only a root fq (or mq of
+        # fq) keeps: under the prio root nothing is paced (ee8c0ac reports
+        # qdisc_paces false), so pacing takes the root fq, prio's audio
+        # band included.
         plan["host_qdisc"] = PACING_QDISC
     return plan
 
 
-def send_pacing_of(settings: dict) -> int:
-    """send_pacing as a whole number (0: off)."""
+def send_pacing_of(settings: dict) -> float:
+    """send_pacing as a number of 0 or more (0: off; 1.3 is av-mesh's
+    suggested factor)."""
     value = settings.get("send_pacing")
-    return 0 if value in (None, False) else whole(value, "send_pacing")
+    if value in (None, False):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"send_pacing {value!r} is not a number") from None
+    if number < 0 or number != number or number > 100:
+        raise ValueError(f"send_pacing {value!r} is not between 0 and 100")
+    return int(number) if number == int(number) else number
+
+
+def number_text(value) -> str:
+    """A setting's number as a flag takes it: 4, 1.3, 0.8 (never 1.3000001)."""
+    number = float(value)
+    return str(int(number)) if number == int(number) else format(number, "g")
+
+
+def smooth_args(settings: dict) -> list[str]:
+    """The contributor's smooth sender's flags, each given explicitly."""
+    out = []
+    fraction = settings.get("video_smooth_fraction")
+    if fraction is not None:
+        number = float(fraction)
+        if not 0 <= number <= 1:
+            raise ValueError(f"video_smooth_fraction {fraction!r} is not between 0 and 1")
+        out += ["--relay-video-smooth-fraction", number_text(number)]
+    for key, flag_name in (("video_smooth_min_datagrams", "--relay-video-smooth-min-datagrams"),
+                           ("video_smooth_tick_us", "--relay-video-smooth-tick-us")):
+        if settings.get(key) is not None:
+            out += [flag_name, str(whole(settings[key], key))]
+    return out
 
 
 def node_vcpus(node: dict) -> int | None:
@@ -1894,6 +1945,13 @@ def relay_tree(state: dict, settings: dict) -> dict:
                  f"{contrib['site']} (its first forwarders); found {len(local)}. "
                  "Use --set topology=legacy")
     first = local[:2]
+    chosen = settings.get("first_forwarder")
+    if chosen:
+        names = [node["name"] for node in first]
+        if chosen not in names:
+            sys.exit(f"first_forwarder {chosen}: not one of the first forwarders "
+                     f"{', '.join(names)}")
+        first = sorted(first, key=lambda node: node["name"] != chosen)
     others = [node for node in distributors if node not in first]
     children = []
     by_site: dict[str, int] = {}
@@ -2693,6 +2751,7 @@ def contributor_args(service: dict, settings: dict, node: dict | None = None) ->
     args += yield_to(extra, contributor_class_args(node or {}, class_plan(settings)))
     args += yield_to(extra, wave7_args(args, settings))
     args += yield_to(extra, part_repair_args(args, settings))
+    args += yield_to(extra, smooth_args(settings))
     return args + extra
 
 
@@ -2978,7 +3037,7 @@ def send_path_args(node: dict, settings: dict) -> list[str]:
         out += ["--send-defer-mb",
                 "auto" if value == "auto" else str(whole(value, "send_defer_mb"))]
     if settings.get("send_pacing") is not None:
-        out += ["--send-pacing", str(send_pacing_of(settings))]
+        out += ["--send-pacing", number_text(send_pacing_of(settings))]
     if settings.get("send_pacing_floor_mbit") is not None:
         out += ["--send-pacing-floor-mbit",
                 str(whole(settings["send_pacing_floor_mbit"], "send_pacing_floor_mbit"))]

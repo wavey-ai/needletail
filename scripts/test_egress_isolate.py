@@ -58,8 +58,8 @@ class Topology(unittest.TestCase):
         topology = egress.make_topology()
         for node in topology["nodes"]:
             self.assertTrue(node["type"].startswith("g6-dedicated-"), node["name"])
-        self.assertEqual(len(topology["nodes"]), 9)
-        self.assertAlmostEqual(egress.hourly_usd(topology), 0.648)
+        self.assertEqual(len(topology["nodes"]), 10)
+        self.assertAlmostEqual(egress.hourly_usd(topology), 0.702)
         self.assertLessEqual(egress.hourly_usd(topology) * egress.BILLED_HOURS,
                              egress.LAB_CEILING_USD)
         self.assertLessEqual(len(topology["nodes"]), egress.MAX_NODES)
@@ -119,6 +119,42 @@ class Render(unittest.TestCase):
             self.assertEqual(len(vlan), 1 if "lon" in item["children"] else 0, item["name"])
             self.assertEqual(value_of(args[egress.F4], "--send-pacing"), str(item["pacing"]))
 
+    def render_settings(self, overrides: list[str]) -> dict:
+        (self.dir / "settings.json").unlink(missing_ok=True)
+        state = lab_state()
+        with redirect_stderr(io.StringIO()):
+            settings = deploy.load_settings(overrides)
+            active = deploy.active_state(state, settings)
+            plan = deploy.compile_plan(deploy.build_program(active, settings, ROUTES))
+            rendered = deploy.render(active, settings, plan)
+        return {name: entry["args"] for name, entry in rendered.items()}
+
+    def test_smoothing_decimal_pacing_and_the_first_forwarder(self):
+        args = self.render_settings(["video_smooth_fraction=0.8", "video_smooth_tick_us=1000",
+                                     "video_smooth_min_datagrams=32", "send_pacing=1.3"])
+        contrib = args["contrib-lon"]
+        self.assertEqual(value_of(contrib, "--relay-video-smooth-fraction"), "0.8")
+        self.assertEqual(value_of(contrib, "--relay-video-smooth-tick-us"), "1000")
+        self.assertEqual(value_of(contrib, "--relay-video-smooth-min-datagrams"), "32")
+        self.assertEqual(value_of(args[egress.F4], "--send-pacing"), "1.3")
+        self.assertEqual(deploy.class_plan({**deploy.DEFAULT_SETTINGS, "send_pacing": 1.3})
+                         ["host_qdisc"], "fq")
+        off = self.render_settings(["video_smooth_fraction=0", "send_pacing=0"])
+        self.assertEqual(value_of(off["contrib-lon"], "--relay-video-smooth-fraction"), "0")
+        self.assertEqual(value_of(off[egress.F4], "--send-pacing"), "0")
+        # None renders nothing (the binary's default).
+        self.assertNotIn("--relay-video-smooth-fraction", self.render_settings([])["contrib-lon"])
+        for bad in (["video_smooth_fraction=1.5"], ["send_pacing=-1"], ["send_pacing=fast"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                self.render_settings(bad)
+        # F2 as the first forwarder: every sink takes it as its primary.
+        swapped = self.render_settings([f"first_forwarder={egress.F2}"])
+        for sink in egress.SINKS.values():
+            self.assertEqual(value_of(swapped[sink], "--relay-primary-id"), egress.F2, sink)
+            self.assertEqual(value_of(swapped[sink], "--relay-secondary-id"), egress.F4, sink)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.render_settings(["first_forwarder=lon-sink-a"])
+
     def test_a_first_forwarder_is_never_held_out(self):
         state = lab_state()
         for name in (egress.F4, egress.F2, "contrib-lon"):
@@ -130,6 +166,28 @@ class Render(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
+    def test_run2_cells(self):
+        names = [spec["name"] for spec in egress.RUN2_CELLS]
+        self.assertEqual(names[0], "R2-a-F4-c4-s0")
+        self.assertEqual(len(set(names)), len(names))
+        base = egress.cell_item2(egress.RUN2_CELLS[0])
+        settings = dict(item.split("=", 1) for item in egress.cell_settings(base, {
+            node for node in egress.SINKS.values()}))
+        self.assertEqual(settings["video_smooth_fraction"], "0")
+        self.assertEqual(settings["send_pacing"], "0")
+        self.assertEqual(settings["first_forwarder"], egress.F4)
+        self.assertEqual(json.loads(settings["standby_distributors"]), ["fra-dist-a", "lon-sink-a"])
+        best = egress.cell_item2(next(spec for spec in egress.RUN2_CELLS if spec.get("best")),
+                                 {"smooth": 0.8, "pacing": 1.3})
+        self.assertEqual((best["smooth"], best["pacing"]), (0.8, 1.3))
+        f2 = egress.cell_item2(next(spec for spec in egress.RUN2_CELLS if spec["sender"] == "F2"))
+        self.assertEqual((f2["sender"], f2["first_forwarder"]), (egress.F2, egress.F2))
+        tick = egress.cell_item2(next(spec for spec in egress.RUN2_CELLS if spec.get("tick")))
+        self.assertIn("video_smooth_tick_us=1000", egress.cell_settings(tick, set()))
+        # Run 2 never drops F4 at the sinks (F2 is the primary instead).
+        self.assertNotIn("DROP", egress.block_command(None))
+        self.assertLessEqual(18 + len(names) * egress.CELL_EXPECTED_S / 60, egress.PLAN_END_MINUTE)
+
     def test_cells(self):
         names = [spec[0] for spec in egress.CELLS]
         self.assertEqual(names[:4], ["F4-c1", "F4-c2", "F4-c3", "F4-c4"])
@@ -140,12 +198,10 @@ class Plan(unittest.TestCase):
             self.assertEqual(item["restart"], item["kind"] == "mesh")
         item = egress.cell_item(egress.CELLS[1])
         self.assertEqual(egress.held_out(item["children"]),
-                         ["ams-dist-a", "lon-sink-a", "syd-dist-a"])
+                         ["ams-dist-a", "fra-dist-a", "lon-sink-a", "syd-dist-a"])
         self.assertIn("-s 192.0.2.4 -p udp -j DROP", egress.block_command("192.0.2.4"))
         self.assertNotIn("DROP", egress.block_command(None))
-        # The whole plan fits before the plan's end at the expected pace.
-        self.assertLessEqual(18 + len(egress.CELLS) * egress.CELL_EXPECTED_S / 60,
-                             egress.PLAN_END_MINUTE)
+
 
 
 COMPARE = pathlib.Path(os.environ.get("NEEDLETAIL_COMPARE_ROOT",
@@ -167,9 +223,11 @@ class Dry(unittest.TestCase):
         self.assertIn("--allow-egress-over", text)
         self.assertIn("--separate-hosts", text)
         self.assertIn("standby_distributors=", text)
-        self.assertIn("burst.py", text)
-        self.assertIn("iperf3 -u -c", text)
-        self.assertIn("cell G-F2-burst4", text)
+        self.assertIn("cell R2-g3-F2-c4-s8-p13", text)
+        self.assertIn("first_forwarder=lon-dist-b", text)
+        self.assertIn("video_smooth_fraction=0.8", text)
+        self.assertIn("send_pacing=1.3", text)
+        self.assertIn("the 1 ms sampler of eth0", text)
         self.assertLess(text.index("# collect"), text.index("# down"))
 
 
