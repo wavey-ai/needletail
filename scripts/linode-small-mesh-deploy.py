@@ -198,6 +198,12 @@ DEFAULT_SETTINGS = {
     # autoscale slots; the scale plan's second curve starts its edges with
     # `start --nodes`.
     "standby_edges": [],
+    # Distributors held out of the compiled program and stopped, as standby
+    # edges are held out of service (the egress isolation lab: a first
+    # forwarder's full-copy fan-out is the number of its site-rank-0
+    # children in service). Never one of the contributor site's two first
+    # forwarders. They stay in every peer list (a peer that is down).
+    "standby_distributors": [],
     # RaptorQ FEC UDP to clients, on every distributor and edge (0: off).
     # The assignment API of a node names this port.
     "client_udp_port": 19446,
@@ -1060,6 +1066,22 @@ def standby_edges(settings: dict) -> list[str]:
     return sorted(set(value))
 
 
+def standby_distributors(settings: dict) -> list[str]:
+    """The `standby_distributors` setting, checked: a list of names."""
+    value = settings.get("standby_distributors") or []
+    if isinstance(value, str):
+        value = [name for name in value.split(",") if name]
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise ValueError("standby_distributors is not a list of distributor names")
+    return sorted(set(value))
+
+
+def held_out_nodes(settings: dict) -> list[str]:
+    """Every node held out of service: standby edges and standby
+    distributors."""
+    return sorted(set(standby_edges(settings)) | set(standby_distributors(settings)))
+
+
 def lab_slots(state: dict) -> dict[str, dict]:
     """The autoscale slots of the lab: {name: node} with the VLAN address
     and no public one for a slot not created yet. From the lab state
@@ -1113,6 +1135,21 @@ def active_state(state: dict, settings: dict) -> dict:
             continue
         if node is None or node["role"] != "edge":
             sys.exit(f"standby_edges: {name} is not an edge or an autoscale slot of the lab")
+    held_distributors = standby_distributors(settings)
+    if held_distributors:
+        contributors = [node for node in common.contributors(state) if not node.get("standby")]
+        sites = {node["site"] for node in contributors}
+        first = {node["name"] for site in sites for node in [
+            item for item in common.nodes_by_role(state, "distributor")
+            if item["site"] == site and item["name"] not in slots][:2]}
+        for name in held_distributors:
+            node = state["nodes"].get(name)
+            if node is None or node["role"] != "distributor" or name in slots:
+                sys.exit(f"standby_distributors: {name} is not a distributor of the lab")
+            if name in first:
+                sys.exit(f"standby_distributors: {name} is a first forwarder of the "
+                         "contributor's site; the relay DAG needs it")
+        standby = sorted(set(standby) | set(held_distributors))
     full_roster = {**{name: node for name, node in slots.items()}, **state["nodes"]}
     for name in state["nodes"]:
         if name in slots:
@@ -1127,6 +1164,7 @@ def check_settings(settings: dict) -> None:
     class isolation settings (class_plan)."""
     part_plan(settings)
     standby_edges(settings)
+    standby_distributors(settings)
     repair_switches(settings)
     if settings.get("client_udp_max_subscribers") is not None:
         whole(settings["client_udp_max_subscribers"], "client_udp_max_subscribers")
@@ -5450,7 +5488,7 @@ class LinodeOps(mesh_ops.Ops):
         return dict((self.deployed().get("nodes") or {}).get(name) or {})
 
     def held_out(self, name: str) -> bool:
-        return name in standby_edges(self.settings)
+        return name in held_out_nodes(self.settings)
 
     def node_settings(self, name: str, given: dict | None = None) -> dict:
         """The settings node `name` runs by the record (the worktree's with
@@ -5498,7 +5536,7 @@ class LinodeOps(mesh_ops.Ops):
         self._renders.clear()
 
     def nodes(self) -> list[dict]:
-        standby = set(standby_edges(self.settings))
+        standby = set(held_out_nodes(self.settings))
         slots = lab_slots(self.full)
         created = self.full["nodes"]
         tree = relay_tree(active_state(self.full, self.settings), self.settings)
@@ -5594,6 +5632,8 @@ class LinodeOps(mesh_ops.Ops):
         return self._plans[key]
 
     def in_service(self, settings: dict) -> dict:
+        # Every edge with the others in service (a node taken in restarts
+        # nothing); a held-out distributor is out of the compiled program.
         return active_state(self.full, {**settings, "standby_edges": []})
 
     def rendered(self, settings: dict, mesh_key: str | None, contrib_key: str | None) -> dict:
@@ -5915,7 +5955,7 @@ class LinodeOps(mesh_ops.Ops):
         taken in; a load host or a self-hosted LiveKit host gets its own
         unit and runs it (warm_host). Each node's record of it (this boot's
         NODE_WARM_FILE) is kept in `warm_records`."""
-        standby = set(standby_edges(self.settings))
+        standby = set(held_out_nodes(self.settings))
         for role in ("backbone", "distributor", "edge", "contributor") + WARM_ONLY_ROLES:
             group = [node for node in common.nodes_by_role(self.full, role)
                      if names is None or node["name"] in names]
@@ -5924,9 +5964,10 @@ class LinodeOps(mesh_ops.Ops):
             # Rendered here, not in the workers: RENDER_BINARIES is one
             # module global.
             plans: dict[str, tuple | None] = {}
+            held_distributors = set(standby_distributors(self.settings))
             for node in group:
                 name = node["name"]
-                if role in WARM_ONLY_ROLES:
+                if role in WARM_ONLY_ROLES or name in held_distributors:
                     plans[name] = None
                     continue
                 build = (builds or {}).get(mesh_ops.ROLE_TIER[role])
@@ -7164,7 +7205,7 @@ def status_warm_wanted(state: dict) -> set[str]:
     topology does not use runs nothing and is not one)."""
     deployed = state.get("deployed") or {}
     settings = {**DEFAULT_SETTINGS, **(deployed.get("settings") or {})}
-    running = set(deployed.get("nodes") or {}) | set(standby_edges(settings))
+    running = set(deployed.get("nodes") or {}) | set(held_out_nodes(settings))
     return {name for name, node in state["nodes"].items()
             if node_own_settings(settings, name).get("node_warm")
             and (node.get("role") in WARM_ONLY_ROLES or name in running)}
