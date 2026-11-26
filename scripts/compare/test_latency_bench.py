@@ -186,6 +186,36 @@ class LoadProcesses(unittest.TestCase):
         self.assertEqual(broke["load_host"]["socket_drops"], 9)
 
 
+class SenderStart(unittest.TestCase):
+    """Integration 7 (the referee's --sender-start realtime, 26 Nov): the
+    referee clip's RTMP sender with ffmpeg's input probe off, so that a
+    session starts without a catch-up burst; probe (the default) as before."""
+
+    def command(self, sender_start: str | None) -> str:
+        args = bench.build_parser().parse_args(
+            ["--name", "t", "--seconds", "10"] + (["--sender-start", sender_start] if sender_start else []))
+        started = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bench.lab, "WORK", pathlib.Path(tmp)), \
+                mock.patch.object(bench.lab, "referee_clip", return_value={"fps": 24}), \
+                mock.patch.object(bench.lab, "contributor_targets", return_value=["10.77.1.5:1"]), \
+                mock.patch.object(bench.lab, "source_prefix", return_value=[]), \
+                mock.patch.object(bench.lab.subprocess, "Popen",
+                                  side_effect=lambda command, **_: started.append(command)
+                                  or mock.Mock(pid=1)):
+            bench.lab.start_sources(30, video=True, audio=None, clip=pathlib.Path("/clip"),
+                                    sender_start=bench.sender_start(args))
+        return started[0][-1]
+
+    def test_realtime_turns_the_probe_off_before_the_pipe_input(self):
+        self.assertIn("-probesize 32 -analyzeduration 0 -fflags nobuffer -f flv -i pipe:0",
+                      self.command("realtime"))
+        self.assertNotIn("-probesize", self.command(None))
+        self.assertNotIn("-probesize", self.command("probe"))
+        with self.assertRaises(bench.lab.LabError):
+            bench.lab.start_sources(1, video=False, audio=None, sender_start="fast")
+
+
 class HeldSessions(unittest.TestCase):
     """Integration 7 (cmpd9): held 4K viewers through sessions of the video
     sender, scored one session at a time from the client's per-session

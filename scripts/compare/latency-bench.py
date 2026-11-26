@@ -263,6 +263,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "needletail-load listeners subscribe and move through the site's "
                              "/api/assignment (every distributor and edge of the site an entry "
                              "point; Phase AM 10), as real clients do")
+    parser.add_argument("--sender-start", choices=("probe", "realtime"), default=None,
+                        help="the referee clip's 4K sender: probe (ffmpeg's input probe: it "
+                             "holds ~660 ms and sends those frames 1-3 ms apart at each "
+                             "start) or realtime (-probesize 32 -analyzeduration 0 -fflags "
+                             "nobuffer: every frame at its due time), as the referee's "
+                             "compare-run --sender-start; default probe")
     parser.add_argument("--held-sessions", type=int, default=0, metavar="N",
                         help="the clients run through N sessions of --seconds each, held: "
                              "between sessions only the 4K video sender restarts (a new "
@@ -592,6 +598,13 @@ def check_held(args):
     return args
 
 
+def sender_start(args) -> str:
+    """How the referee-clip 4K sender starts (--sender-start): "probe"
+    (ffmpeg's input probe, a catch-up burst of ~17 frames at each start) or
+    "realtime" (probe off, every frame at its due time)."""
+    return getattr(args, "sender_start", None) or "probe"
+
+
 def held_restarter(args, clip: pathlib.Path, began: float, record: list):
     """With --held-sessions N: stop the 4K video sender at each session's
     end, wait --held-gap-seconds and start it again (edge_lab's sources: the
@@ -618,7 +631,8 @@ def held_restarter(args, clip: pathlib.Path, began: float, record: list):
                 entry["stopped_unix"] = round(time.time(), 3)
                 time.sleep(max(0.0, args.held_gap_seconds))
                 remaining = max(10, int(began + held * each - time.time()) + 120)
-                lab.start_sources(remaining, video=True, audio=None, clip=clip)
+                lab.start_sources(remaining, video=True, audio=None, clip=clip,
+                                  sender_start=sender_start(args))
                 entry["started_unix"] = round(time.time(), 3)
                 log(f"held sessions: video sender restarted, session {number} of {held}")
             except Exception as error:  # noqa: BLE001 - a record, never a crash
@@ -2404,7 +2418,9 @@ def measure(args, steps: dict, out: pathlib.Path) -> tuple[dict, list[dict], int
     measured: dict = {}
     if video["source"] is not None:
         lab.start_sources(args.seconds + 120, video=True, audio=None,
-                          clip=pathlib.Path(video["source"]["path"]))
+                          clip=pathlib.Path(video["source"]["path"]),
+                          sender_start=sender_start(args))
+        steps["sender"]["video_sender_start"] = sender_start(args)
     sender_host = sender_place(args)[0]
     sender = subprocess.Popen(lab.enter(sender_host, source=True) + steps["sender"]["command"], stdout=sender_log,
                               stderr=sender_log, stdin=subprocess.DEVNULL, start_new_session=True)

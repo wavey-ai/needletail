@@ -2747,14 +2747,26 @@ def source_alive(pid) -> bool:
     return state != "Z"
 
 
+# ffmpeg's input probe off (the referee's --sender-start realtime, 26 Nov):
+# by default ffmpeg holds the first ~660 ms of the pipe while it probes and
+# then sends those frames 1-3 ms apart, a catch-up burst at every session
+# start; with these every frame leaves at its due time.
+REALTIME_INPUT = ["-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer"]
+SENDER_STARTS = ("probe", "realtime")
+
+
 def start_sources(seconds: int, video: bool = True, audio: str | None = "probe",
-                  clip: pathlib.Path | None = None) -> None:
+                  clip: pathlib.Path | None = None, sender_start: str = "probe") -> None:
     """Start the sources in lon-src, an encoder on the contributors' VLAN as
     on Linode: every AEP1 epoch to each contributor (contributor_targets),
     the video to one contributor at a time through the feed loop
     (scripts/video-feed.sh: contrib-lon first, the other when it fails).
     `audio` is `probe` (lossless FLAC), `daw` (FLAC and HQ SoundKit Opus) or
-    None."""
+    None. `sender_start` "realtime" turns ffmpeg's input probe off for a
+    referee clip's RTMP sender (REALTIME_INPUT), as the referee's
+    --sender-start realtime does."""
+    if sender_start not in SENDER_STARTS:
+        raise LabError(f"sender_start {sender_start!r}: one of {', '.join(SENDER_STARTS)}")
     sources = load("sources.json")
     # A source whose process has ended (the last pass's feed ran its
     # seconds out) is started again (integration 6: a --no-up pass found
@@ -2787,8 +2799,9 @@ def start_sources(seconds: int, video: bool = True, audio: str | None = "probe",
         log = open(WORK / "logs" / "source-video.log", "ab")
         command = (f"{shlex.quote(str(NTCMP))} flv --clip {shlex.quote(str(clip))} --no-audio "
                    f"--fps {referee_clip(clip)['fps']} | "
-                   + shlex.join(feed + ["-hide_banner", "-loglevel", "error", "-f", "flv",
-                                        "-i", "pipe:0", "-c", "copy", "-f", "flv",
+                   + shlex.join(feed + ["-hide_banner", "-loglevel", "error",
+                                        *(REALTIME_INPUT if sender_start == "realtime" else []),
+                                        "-f", "flv", "-i", "pipe:0", "-c", "copy", "-f", "flv",
                                         f"rtmp://{{host}}:{RTMP_PORT}/live/needletail-lab"]))
         process = subprocess.Popen(source_prefix(video=True) + ["sh", "-c", command], stdout=log, stderr=log,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
