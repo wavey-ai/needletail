@@ -193,10 +193,12 @@ class Shape(unittest.TestCase):
     def test_deploy_defaults_and_run_plan(self):
         topology = load(LK2)
         self.assertEqual(topology["deploy_settings"],
-                         {"video_smooth_fraction": 0.8, "video_smooth_tick_us": 250,
+                         {"video_smooth_fraction": 0.8, "video_smooth_tick_us": 1000,
                           "send_pacing": 0, "late_primary": True, "part_repair_group": "off",
                           "heavy_egress_max_mbps": "plan"})
         self.assertEqual(lab_tool.run_plan_problems(topology), [])
+        # Lead, 26 Nov: the headline sender starts realtime.
+        self.assertEqual(topology["run_plan"]["sender_start"], "realtime")
         broken = json.loads(json.dumps(topology))
         broken["run_plan"]["udp_viewer_entries"]["tokyo"] = ["tok-dist-a", "tok-dist-a"]
         broken["run_plan"]["crowd_load_hosts_min"] = 3
@@ -294,7 +296,7 @@ class Deploy(unittest.TestCase):
             settings = deploy.load_settings(["send_pacing=1.3"], lab_run_id="t1")
         self.assertEqual((settings["video_smooth_fraction"], settings["video_smooth_tick_us"],
                           settings["send_pacing"], settings["late_primary"]),
-                         (0.8, 250, 1.3, True))
+                         (0.8, 1000, 1.3, True))
         self.assertIn("the topology's deploy defaults", err.getvalue())
         # Saved: a later run keeps them, and its --set changes them.
         with mock.patch.object(deploy.common, "load_state", lambda: {}), \

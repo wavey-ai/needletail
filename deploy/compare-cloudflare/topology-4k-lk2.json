@@ -4,7 +4,7 @@
   "plan_stream_mbit": 247,
   "deploy_settings": {
     "video_smooth_fraction": 0.8,
-    "video_smooth_tick_us": 250,
+    "video_smooth_tick_us": 1000,
     "send_pacing": 0,
     "late_primary": true,
     "heavy_egress_max_mbps": "plan",
@@ -54,7 +54,9 @@
         "syd-edge-2"
       ]
     },
-    "udp_viewer_edges_note": "each region's two UDP 4K viewers land one on each edge (edge-1 g6-dedicated-4, edge-2 g6-dedicated-2), so the record compares the two sizes in one cell; the PCM probes may land on either edge"
+    "udp_viewer_edges_note": "each region's two UDP 4K viewers land one on each edge (edge-1 g6-dedicated-4, edge-2 g6-dedicated-2), so the record compares the two sizes in one cell; the PCM probes may land on either edge",
+    "sender_start": "realtime",
+    "sender_start_note": "the 4K sender starts with ffmpeg's input probe off (-probesize 32 -analyzeduration 0 -fflags nobuffer): no catch-up burst at a session start (int8-sender-b3: 0 late parts in every held session)"
   },
   "nodes": [
     {
