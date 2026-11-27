@@ -3783,6 +3783,27 @@ def gap_hold_tradeoff(settings: dict) -> str | None:
             f"{int(deadline)} (or 0) to keep every late part")
 
 
+def planned_chains(state: dict, settings: dict, feed: dict) -> dict[str, str]:
+    """rm/place3's --planned-chain of each edge: the first-hop forwarder at
+    the top of its planned primary's chain in the relay tree (an edge's
+    primary from fast_plane_feed, then each forwarder's declared primary up
+    to a first forwarder). In topology-4k-lk2 <site>-edge-1 is on
+    lon-dist-a's chain and <site>-edge-2 on lon-dist-b's."""
+    try:
+        tree = relay_tree(state, settings)
+    except (KeyError, ValueError, SystemExit):
+        return {}
+    up = {child["node"]["name"]: child["primary"]["name"] for child in tree.get("children") or []}
+    out = {}
+    for name, item in (feed.get("edges") or {}).items():
+        chain, seen = item["primary"]["name"], set()
+        while chain in up and chain not in seen:
+            seen.add(chain)
+            chain = up[chain]
+        out[name] = chain
+    return out
+
+
 def fast_plane_feed(state: dict, plan: dict) -> dict:
     """Who feeds which edge on the fast plane (`edge_fast_plane`):
     - "edges": {edge name: {"node", "primary", "secondary" (None on a site
@@ -4027,6 +4048,7 @@ def render(state: dict, lab_settings: dict, plan: dict) -> dict[str, dict]:
     check_settings(lab_settings)
     classes = class_plan(lab_settings)
     feed = fast_plane_feed(state, classes)
+    chains = planned_chains(state, lab_settings, feed)
     direct_contrib, direct_mesh = (direct_region_args(state, services)
                                    if lab_settings.get("contributor_direct_region") else ([], {}))
     unknown = sorted(set(lab_settings.get("node_overrides") or {}) - set(roster(state)))
@@ -4144,6 +4166,10 @@ def render(state: dict, lab_settings: dict, plan: dict) -> dict[str, dict]:
         args += yield_to(extra, mesh_memory_args(node, settings))
         args += yield_to(extra, part_repair_args(args, settings))
         args += yield_to(extra, send_path_args(node, settings))
+        if role == "edge" and chains.get(node["name"]):
+            # rm/place3: the edge's planned chain, rendered whatever the
+            # binary (the flags probe refuses one without the flag).
+            args += yield_to(extra, ["--planned-chain", chains[node["name"]]])
         args += yield_to(extra, stall_args("av-mesh", node, settings)) + extra
         rendered[node["name"]] = {
             "service": "needletail-mesh", "args": args,

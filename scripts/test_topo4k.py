@@ -348,6 +348,22 @@ class Deploy(unittest.TestCase):
                          {"lon-dist-a", "lon-dist-b"})
 
 
+class PlannedChain(unittest.TestCase):
+    """rm/place3 b2fc1ff: each edge renders --planned-chain, its planned
+    primary's first-hop chain from the relay tree."""
+
+    def test_lk2_edges_are_split_across_the_london_chains(self):
+        topology = load(LK2)
+        state = {"run_id": "t", "nodes": {n["name"]: dict(n) for n in topology["nodes"]}, "slots": {}}
+        settings = {**deploy.DEFAULT_SETTINGS, **topology["deploy_settings"]}
+        state = deploy.active_state(state, settings)
+        chains = deploy.planned_chains(state, settings,
+                                       deploy.fast_plane_feed(state, deploy.class_plan(settings)))
+        for site in ("lon", "new", "tok", "syd"):
+            self.assertEqual(chains[f"{site}-edge-1"], "lon-dist-a", site)
+            self.assertEqual(chains[f"{site}-edge-2"], "lon-dist-b", site)
+
+
 class LabTool(test_lab_slots.Base):
     def test_create_node_keeps_the_relay_tier(self):
         api = test_lab_slots.FakeApi()

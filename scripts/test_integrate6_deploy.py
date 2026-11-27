@@ -107,6 +107,9 @@ class Defaults(merged.Base):
             self.assertEqual(merged.value_of(args[name], "--heavy-budget-percent"), "85", name)
             self.assertEqual(merged.value_of(args[name], "--heavy-reserve-permille-per-cpu"),
                              "0", name)
+            # rm/place3 b2fc1ff: the edge's planned chain (its primary's first hop).
+            self.assertIn(merged.value_of(args[name], "--planned-chain"),
+                          {"lon-dist-a", "lon-dist-b", "new-dist-a", "new-dist-b"}, name)
             # rm/smooth a1f303f: a viewer's backlog paced at 3 x the stream's rate, explicit.
             self.assertEqual(merged.value_of(args[name], "--client-udp-catchup-rate-permille"),
                              "3000", name)
@@ -116,6 +119,7 @@ class Defaults(merged.Base):
             if node["role"] != "edge" and name in args:
                 self.assertNotIn("--heavy-egress-max-mbps", args[name], name)
                 self.assertNotIn("--client-udp-catchup-rate-permille", args[name], name)
+                self.assertNotIn("--planned-chain", args[name], name)
         _state, given = self.render(["heavy_egress_max_mbps=640"])
         self.assertEqual(merged.value_of(given[edges[0]], "--heavy-egress-max-mbps"), "640")
         # rm/latepromote (integration 7), on every mesh service.
