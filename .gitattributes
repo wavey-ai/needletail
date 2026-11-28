@@ -1,0 +1,6 @@
+# Legacy qualification, benchmark, and preview tools are retained for reproducibility.
+scripts/** -linguist-detectable
+docs/real-world-tests/evidence/**/*.py -linguist-detectable
+mission-control/scripts/serve-documentation-preview.py -linguist-detectable
+tools/ntcmp/** -linguist-detectable
+player/legacy/** -linguist-detectable

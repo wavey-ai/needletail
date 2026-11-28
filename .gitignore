@@ -3,6 +3,7 @@
 /mission-control/dist/
 /player/dist/
 /player/node_modules/
+/player/target/
 /.bootstrap-tls/
 /.DS_Store
 __pycache__/

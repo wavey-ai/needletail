@@ -1,52 +1,48 @@
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const source = resolve(root, "src");
-const destination = process.argv[2] ? resolve(process.argv[2]) : resolve(root, "dist");
-const assets = [
-  [resolve(source, "index.html"), resolve(destination, "index.html")],
-  [resolve(source, "player.css"), resolve(destination, "player.css")],
-  [resolve(source, "manifest.webmanifest"), resolve(destination, "manifest.webmanifest")],
-  [resolve(root, "node_modules/hls.js/dist/hls.min.js"), resolve(destination, "hls.min.js")],
-];
+const destination = process.argv[2] ? resolve(process.argv[2]) : join(root, "dist");
+const target = resolve(process.env.CARGO_TARGET_DIR || join(root, "target"));
+const architecture = "wasm32-unknown-unknown";
 
-await rm(destination, { recursive: true, force: true });
-await mkdir(destination, { recursive: true });
-await Promise.all(assets.map(([from, to]) => copyFile(from, to)));
+function run(command, args) {
+  const result = spawnSync(command, args, { cwd: root, stdio: "inherit" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${command} failed with ${result.signal || result.status}`);
+}
 
-const [
-  playerSource,
-  pcmPlayerSource,
-  adaptiveLatencySource,
-  nativePlaybackSource,
-  streamFreshnessSource,
-] = await Promise.all([
-  readFile(resolve(source, "player.js"), "utf8"),
-  readFile(resolve(source, "pcm-player.js"), "utf8"),
-  readFile(resolve(source, "adaptive-latency.js"), "utf8"),
-  readFile(resolve(source, "native-playback.js"), "utf8"),
-  readFile(resolve(source, "stream-freshness.js"), "utf8"),
-]);
-const bundledPlayer = [
-  adaptiveLatencySource.replaceAll("export class ", "class "),
-  nativePlaybackSource.replaceAll("export function ", "function "),
-  streamFreshnessSource.replaceAll("export function ", "function "),
-  pcmPlayerSource.replaceAll("export function ", "function ").replace("export class ", "class "),
-  playerSource
-    .replace('import { PcmLlHlsPlayer } from "/pcm-player.js";\n', "")
-    .replace('import { RollingLatencyWindow, StableLatencyController } from "/adaptive-latency.js";\n', "")
-    .replace('import { selectNativePlaylistUrl } from "/native-playback.js";\n', "")
-    .replace('import { livePlaylistIsStale } from "/stream-freshness.js";\n\n', ""),
-].join("\n");
-await writeFile(resolve(destination, "player.js"), bundledPlayer);
+const generated = await mkdtemp(join(tmpdir(), "needletail-player-"));
+try {
+  const vendor = join(root, "node_modules/hls.js/dist/hls.min.js");
+  const hls = (await readFile(vendor, "utf8")).replace(/\n\/\/# sourceMappingURL=hls\.min\.js\.map\s*$/, "\n");
+  run(process.env.CARGO || "cargo", [
+    "build", "--locked", "--release", "--lib", "--target", architecture, "--target-dir", target,
+  ]);
+  run(process.env.WASM_BINDGEN || "wasm-bindgen", [
+    join(target, architecture, "release/needletail_player.wasm"),
+    "--target", "web", "--out-dir", generated, "--out-name", "player",
+  ]);
 
-const hlsBundle = resolve(destination, "hls.min.js");
-const hlsSource = await readFile(hlsBundle, "utf8");
-await writeFile(
-  hlsBundle,
-  hlsSource.replace(/\n\/\/# sourceMappingURL=hls\.min\.js\.map\s*$/, "\n"),
-);
+  // Keep the fixed asset names served by existing playback edges. Feed the
+  // generated loader embedded bytes so the edge needs no additional WASM route.
+  const loader = await readFile(join(generated, "player.js"), "utf8");
+  const wasm = await readFile(join(generated, "player_bg.wasm"));
+  const bootstrap = `\nawait __wbg_init({ module_or_path: Uint8Array.from(atob(${JSON.stringify(wasm.toString("base64"))}), byte => byte.charCodeAt(0)) });\n`;
+
+  await rm(destination, { recursive: true, force: true });
+  await mkdir(destination, { recursive: true });
+  await Promise.all([
+    ...["index.html", "player.css", "manifest.webmanifest"].map((asset) =>
+      copyFile(join(root, "src", asset), join(destination, asset))),
+    writeFile(join(destination, "hls.min.js"), hls),
+    writeFile(join(destination, "player.js"), loader + bootstrap),
+  ]);
+} finally {
+  await rm(generated, { recursive: true, force: true });
+}
 
 console.log(`Needletail Player built at ${destination}`);

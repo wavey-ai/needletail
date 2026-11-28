@@ -1,5 +1,4 @@
 name = "needletail-site"
-main = "worker.js"
 compatibility_date = "2026-08-20"
 account_id = "c57bb20727aa3564966d2bb693abddce"
 workers_dev = false
@@ -10,8 +9,3 @@ custom_domain = true
 
 [assets]
 directory = "./public"
-binding = "ASSETS"
-run_worker_first = true
-
-[limits]
-cpu_ms = 10

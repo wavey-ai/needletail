@@ -19,6 +19,10 @@ production deployment uses the durable Needletail controller, host node agents,
 and `systemd`-supervised native services. Never commit TLS keys, provider
 credentials, generated artifacts, or production host secrets.
 
+Write first-party production code in Rust, including browser application code
+compiled to WebAssembly. Keep the legacy Python lab, evidence, and preview tools
+on their existing development and qualification paths.
+
 Default sibling paths may be overridden with `WORKSPACE_ROOT`, `AV_CONTRIB_ROOT`,
 `AV_MESH_ROOT`, `CONTRIB_ROOT`, and `MESH_ROOT` as documented by each command.
 

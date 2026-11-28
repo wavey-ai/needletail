@@ -32,6 +32,7 @@ rm -rf "${DIST}"
 mkdir -p "${DIST}"
 "${WASM_BINDGEN}" "${WASM}" --target web --out-dir "${DIST}" \
   --out-name needletail_mission_control
+printf '\nawait __wbg_init();\n' >> "${DIST}/needletail_mission_control.js"
 cp "${ROOT}/src/style.css" "${DIST}/needletail-mission-control.css"
 cp "${ROOT}/assets/world-map.png" "${DIST}/world-map.png"
 cp "${ROOT}/fallback-index.html" "${DIST}/index.html"

@@ -91,8 +91,8 @@ make serve
 
 ### Documentation and qualification preview
 
-Build the current assets and serve them with the committed documentation
-fixture:
+The legacy Python preview serves the committed documentation fixture or
+qualification inputs. Build the release assets before starting a local preview.
 
 ```sh
 make -C mission-control build
