@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check src/player.js && node --test tests/*.test.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "check": "cargo check --locked --target wasm32-unknown-unknown && cargo test --locked && npm test",
+    "test": "node --test legacy/tests/*.test.mjs",
     "test:browser": "node tests/browser-smoke.mjs",
     "test:continuity": "node tests/hls-av-continuity.mjs",
     "test:load": "node tests/hls-load.mjs",

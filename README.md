@@ -7,6 +7,10 @@
 Needletail is a real-time distribution mesh for live video and professional audio.
 It moves each stream from contribution to global playback with fast recovery, predictable fanout, and stable edge delivery.
 
+Needletail's first-party production service and browser application code is written in Rust.
+The repository retains [legacy Python qualification and benchmark tooling](scripts/README.md)
+for reproducing published measurements and running existing fixtures.
+
 Needletail packages source-dependent media work once.
 It then sends canonical media objects through an adaptive dual-parent DAG and regional cache tiers.
 Needletail provides fast, standards-compliant LL-HLS for supported native media.

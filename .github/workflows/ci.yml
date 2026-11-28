@@ -9,14 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
       - uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - run: scripts/validate-product-boundary.sh
+      - run: bash scripts/validate-production-sources.sh
       - run: cargo fmt --all -- --check
       - run: cargo check --locked --workspace --all-targets
       - run: cargo test --locked --workspace
@@ -31,6 +29,26 @@ jobs:
       - run: cargo clippy --manifest-path mission-control/Cargo.toml --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
       - run: cargo install wasm-bindgen-cli --version '=0.2.121' --locked
       - run: mission-control/scripts/build.sh
+      - run: cargo fmt --manifest-path player/Cargo.toml --all -- --check
+      - run: cargo test --manifest-path player/Cargo.toml --locked
+      - run: cargo clippy --manifest-path player/Cargo.toml --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: npm ci --prefix player --ignore-scripts
+      - run: npm run build --prefix player
+      - name: Install native observability validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes prometheus prometheus-alertmanager
+      - run: scripts/validate-observability.sh
+        env:
+          NEEDLETAIL_OBSERVABILITY_REQUIRE_NATIVE_TOOLS: "1"
+
+  legacy-qualification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
       - name: Validate every tracked shell entry point
         run: |
           while IFS= read -r -d '' script; do
@@ -47,13 +65,11 @@ jobs:
               *.py) python3 -m py_compile "${script}" ;;
               *.js|*.mjs) node --check "${script}" ;;
             esac
-          done < <(git ls-files -z scripts player)
-      - run: npm ci --prefix player --ignore-scripts
-      - run: npm run check --prefix player
-      - run: npm run build --prefix player
+          done < <(git ls-files -z scripts player mission-control/scripts docs/real-world-tests/evidence)
+      - run: npm test --prefix player
       - name: Run repository fixtures
         run: |
-          for fixture in scripts/tests/*.sh; do
+          for fixture in scripts/tests/*.sh scripts/legacy/operations-installer/scripts/tests/*.sh; do
             "${fixture}"
           done
           for fixture in scripts/tests/*.py; do
@@ -63,13 +79,6 @@ jobs:
       - run: scripts/realtime-benchmark.sh --help
       - run: scripts/realtime-qualification.sh --help
       - run: scripts/realtime-soak.sh --help
-      - name: Install native observability validators
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes prometheus prometheus-alertmanager
-      - run: scripts/validate-observability.sh
-        env:
-          NEEDLETAIL_OBSERVABILITY_REQUIRE_NATIVE_TOOLS: "1"
 
   reusable-crates-msrv:
     runs-on: ubuntu-latest

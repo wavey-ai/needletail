@@ -40,19 +40,19 @@ uses file and directory `fsync` around the atomic replacement. It does not
 elect a collector, acquire quorum, or create a lease. There is deliberately no
 CLI that accepts a leader hostname and fabricates an assignment.
 
-Build `needletail-ops-entrypoint`, copy
+Build `needletail-ops-entrypoint` and `needletail-install-operations`, copy
 `deploy/operations-entrypoint.env.example` to a private working file, replace
 every example hostname, and install it:
 
 ```sh
-cargo build --release --locked --bin needletail-ops-entrypoint
-deploy/install-operations-entrypoint.sh --check ./operations-entrypoint.env
-sudo deploy/install-operations-entrypoint.sh \
+cargo build --release --locked --bin needletail-ops-entrypoint --bin needletail-install-operations
+target/release/needletail-install-operations --check ./operations-entrypoint.env
+sudo target/release/needletail-install-operations \
   target/release/needletail-ops-entrypoint \
   ./operations-entrypoint.env
 ```
 
-The installer rejects placeholder hostnames and non-loopback listeners. It
+The Rust installer rejects placeholder hostnames and non-loopback listeners. It
 creates `/run/needletail` as `root:root` mode `0755`, installs the policy file
 for systemd, and enables the hardened DynamicUser service. The external
 root-privileged node agent writes the regular `0644` assignment; the entrypoint

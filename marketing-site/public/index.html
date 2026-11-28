@@ -23,7 +23,6 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Needletail global media mesh topology">
   <link rel="stylesheet" href="/styles.css">
-  <script src="/site.js" defer></script>
 </head>
 <body>
   <div class="scanlines" aria-hidden="true"></div>
@@ -50,16 +49,16 @@
           <a class="primary-action" aria-disabled="true" title="Needletail UI is temporarily offline">Inspect live topology</a>
           <a class="text-action" href="#architecture">View architecture <span>↓</span></a>
         </div>
-        <dl class="live-strip" aria-label="Live mesh status">
-          <div><dt>Nodes</dt><dd id="metric-nodes">--</dd></div>
-          <div><dt>Measured links</dt><dd id="metric-links">--</dd></div>
-          <div><dt>Aggregate ingress</dt><dd id="metric-throughput">--</dd></div>
-          <div><dt>Link loss</dt><dd id="metric-loss">--</dd></div>
+        <dl class="live-strip" aria-label="Mesh metrics">
+          <div><dt>Nodes</dt><dd>--</dd></div>
+          <div><dt>Measured links</dt><dd>--</dd></div>
+          <div><dt>Aggregate ingress</dt><dd>--</dd></div>
+          <div><dt>Link loss</dt><dd>--</dd></div>
         </dl>
       </div>
 
       <div class="hero-system" aria-label="NEEDLETAIL system flow">
-        <div class="system-head"><span>LIVE FABRIC</span><span id="snapshot-age">CONNECTING</span></div>
+        <div class="system-head"><span>MESH FABRIC</span><span>TELEMETRY UNAVAILABLE</span></div>
         <div class="flow-stage">
           <div class="flow-column ingest-column">
             <span class="flow-label">INGEST</span>
@@ -239,14 +238,14 @@
         <h2>Telemetry is part of the transport.</h2>
         <p>The control plane does not infer network quality in the browser. Receiving services continuously measure their exact configured parents, and the elected collector joins those observations to the declared topology.</p>
       </div>
-      <div class="terminal" aria-label="Link telemetry fields">
-        <div class="terminal-bar"><span></span><span></span><span></span><b>LINK OBSERVATION</b></div>
+      <div class="terminal" aria-label="Example link telemetry fields">
+        <div class="terminal-bar"><span></span><span></span><span></span><b>LINK OBSERVATION EXAMPLE</b></div>
         <code><i>state</i>       measured</code>
         <code><i>method</i>      icmp_echo</code>
-        <code><i>rtt_ms</i>      <span id="terminal-rtt">--</span></code>
-        <code><i>jitter_ms</i>   <span id="terminal-jitter">--</span></code>
-        <code><i>loss</i>        <span id="terminal-loss">--</span></code>
-        <code><i>throughput</i>  <span id="terminal-rate">--</span></code>
+        <code><i>rtt_ms</i>      <span>--</span></code>
+        <code><i>jitter_ms</i>   <span>--</span></code>
+        <code><i>loss</i>        <span>--</span></code>
+        <code><i>throughput</i>  <span>--</span></code>
         <code><i>freshness</i>   reported</code>
       </div>
     </section>

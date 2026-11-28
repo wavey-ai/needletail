@@ -4,13 +4,23 @@
 edge. It uses a same-origin LL-HLS playlist so the browser never needs a
 separate media endpoint or permissive cross-origin configuration.
 
-Build and check the static bundle:
+The player is written in Rust and compiled to WebAssembly. The edge serves
+the generated loader and embedded WebAssembly at `/player.js`. HLS.js is
+the pinned third-party fallback for browsers without native HLS.
+
+Build and check the static bundle with Node.js, a Rust WebAssembly target,
+and the matching `wasm-bindgen` CLI.
 
 ```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version '=0.2.121' --locked
 npm ci --prefix player
 npm run check --prefix player
 npm run build --prefix player
 ```
+
+The historical JavaScript source and its original fixture tests are under
+`legacy/`. The build reads its application source from `src/`.
 
 Open `/<unsigned-64-bit-id>` for a stream. Open `/1` for the default stream.
 The Player control contains `Native` and `HLS.js`. The initial selection uses
