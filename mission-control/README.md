@@ -13,7 +13,7 @@ separate hash-routed views for:
   confidence
 - alerts and recent activity from both services.
 
-![Needletail Operations overview](../docs/release/screenshots/2026-07-30/operations/operations-overview.png)
+![Needletail Operations overview](../docs/release/screenshots/2026-11-29/operations/ops-overview.png)
 
 This July 30 capture is from the live ten-node GCP/Azure qualification
 deployment. See the root [Needletail Operations live UI](../README.md#needletail-operations-live-ui)
