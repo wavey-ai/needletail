@@ -197,6 +197,7 @@ mod app {
         let (contrib, set_contrib) = signal(None::<ContribStatus>);
         let (fleet_feed, set_fleet_feed) = signal(FeedState::default());
         let (fetch_in_flight, set_fetch_in_flight) = signal(false);
+        let (polling_paused, set_polling_paused) = signal(false);
         let (contrib_counters, set_contrib_counters) = signal(None::<ContribCounters>);
         let (edge_counters, set_edge_counters) = signal(None::<EdgeCounters>);
         let (rates, set_rates) = signal(TrafficRates::default());
@@ -228,22 +229,29 @@ mod app {
 
                             let mut next_rates = rates.get_untracked();
                             next_rates.at_unix_ms = sampled_at_unix_ms;
-                            next_rates.delivery_bps = previous_edge.and_then(|previous| {
+                            let mut any_delta = false;
+                            if let Some(v) = previous_edge.and_then(|previous| {
                                 monotonic_rate_per_second(
                                     previous.delivery_bytes,
                                     next_edge.delivery_bytes,
                                     sampled_at_unix_ms.saturating_sub(previous.at_unix_ms),
                                 )
                                 .map(|rate| rate * 8.0)
-                            });
-                            next_rates.objects_per_second = previous_edge.and_then(|previous| {
+                            }) {
+                                next_rates.delivery_bps = Some(v);
+                                any_delta = true;
+                            }
+                            if let Some(v) = previous_edge.and_then(|previous| {
                                 monotonic_rate_per_second(
                                     previous.decoded_objects,
                                     next_edge.decoded_objects,
                                     sampled_at_unix_ms.saturating_sub(previous.at_unix_ms),
                                 )
-                            });
-                            next_rates.input_bps = previous_contrib.zip(next_contrib).and_then(
+                            }) {
+                                next_rates.objects_per_second = Some(v);
+                                any_delta = true;
+                            }
+                            if let Some(v) = previous_contrib.zip(next_contrib).and_then(
                                 |(previous, current)| {
                                     monotonic_rate_per_second(
                                         previous.input_bytes,
@@ -252,8 +260,11 @@ mod app {
                                     )
                                     .map(|rate| rate * 8.0)
                                 },
-                            );
-                            next_rates.relay_bps = previous_contrib.zip(next_contrib).and_then(
+                            ) {
+                                next_rates.input_bps = Some(v);
+                                any_delta = true;
+                            }
+                            if let Some(v) = previous_contrib.zip(next_contrib).and_then(
                                 |(previous, current)| {
                                     monotonic_rate_per_second(
                                         previous.relay_bytes,
@@ -262,12 +273,13 @@ mod app {
                                     )
                                     .map(|rate| rate * 8.0)
                                 },
-                            );
+                            ) {
+                                next_rates.relay_bps = Some(v);
+                                any_delta = true;
+                            }
 
                             set_rates.set(next_rates);
-                            if previous_edge.is_some()
-                                || (previous_contrib.is_some() && next_contrib.is_some())
-                            {
+                            if any_delta {
                                 set_rate_history
                                     .update(|history| record_rate_history(history, next_rates));
                             }
@@ -288,11 +300,70 @@ mod app {
 
         refresh();
         Interval::new(POLL_INTERVAL_MS, move || {
-            if document_is_visible() {
+            if document_is_visible() && !polling_paused.get_untracked() {
                 refresh();
             }
         })
         .forget();
+
+        let node_count_badge = move || {
+            edge.get()
+                .map(|status| status.nodes.len().to_string())
+                .unwrap_or_default()
+        };
+        let stream_count_badge = move || {
+            edge.get()
+                .map(|status| status.aggregate.active_streams.to_string())
+                .unwrap_or_default()
+        };
+        let route_count_badge = move || {
+            let count = route_rows(edge.get().as_ref()).len();
+            if count > 0 {
+                count.to_string()
+            } else {
+                String::new()
+            }
+        };
+        let alert_count = move || actionable_alert_count(contrib.get().as_ref(), edge.get().as_ref());
+        let alert_badge_text = move || {
+            let count = alert_count();
+            if edge.get().is_some() {
+                count.to_string()
+            } else {
+                String::new()
+            }
+        };
+        let alert_badge_tone = move || {
+            if alert_count() > 0 {
+                "error"
+            } else {
+                "healthy"
+            }
+        };
+        let active_codec_pill = move || {
+            contrib.get().map(|status| {
+                let fmp4 = &status.runtime.fmp4;
+                codec_summary(
+                    &fmp4.video_codec,
+                    fmp4.video_width,
+                    fmp4.video_height,
+                    &fmp4.audio_codec,
+                )
+            })
+        };
+        let active_nodes_pill = move || {
+            edge.get().map(|status| format!("{} nodes", status.nodes.len()))
+        };
+        let active_readers_pill = move || {
+            edge.get().map(|status| {
+                let readers: u64 = status
+                    .edge_services
+                    .iter()
+                    .map(|service| service.active_readers)
+                    .sum();
+                format!("{readers} readers")
+            })
+        };
 
         view! {
             <div class="app-shell">
@@ -303,29 +374,54 @@ mod app {
                         aria-label="Needletail overview"
                         on:click=move |_| set_page.set(Page::Overview)
                     >
-                        <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
-                        <div><strong>"Needletail"</strong><span>"Operations"</span></div>
+                        <img
+                            class="brand-bird"
+                            src="/needletail-mark-128.png"
+                            srcset="/needletail-mark-128.png 1x, /needletail-mark-256.png 2x"
+                            width="38"
+                            height="38"
+                            alt=""
+                        />
+                        <div class="brand-copy">
+                            <span class="brand-name">"NEEDLETAIL"</span>
+                            <span class="brand-sub">"OPERATIONS"</span>
+                        </div>
                     </a>
+
                     <nav class="primary-nav" aria-label="Operations views">
-                        <NavItem target=Page::Overview current=page set_current=set_page />
-                        <NavItem target=Page::Network current=page set_current=set_page />
-                        <NavItem target=Page::Streams current=page set_current=set_page />
-                        <NavItem target=Page::Ingest current=page set_current=set_page />
-                        <NavItem target=Page::Nodes current=page set_current=set_page />
-                        <NavItem target=Page::Routes current=page set_current=set_page />
-                        <NavItem target=Page::Performance current=page set_current=set_page />
-                        <NavItem target=Page::Activity current=page set_current=set_page />
+                        <span class="nav-section-label">"COMMAND"</span>
+                        <NavItem target=Page::Overview current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
+                        <NavItem target=Page::Network current=page set_current=set_page badge=node_count_badge badge_tone=|| "" />
+                        <span class="nav-section-label">"MEDIA"</span>
+                        <NavItem target=Page::Streams current=page set_current=set_page badge=stream_count_badge badge_tone=|| "" />
+                        <NavItem target=Page::Ingest current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
+                        <span class="nav-section-label">"INFRASTRUCTURE"</span>
+                        <NavItem target=Page::Nodes current=page set_current=set_page badge=node_count_badge badge_tone=|| "" />
+                        <NavItem target=Page::Routes current=page set_current=set_page badge=route_count_badge badge_tone=|| "" />
+                        <span class="nav-section-label">"TELEMETRY"</span>
+                        <NavItem target=Page::Performance current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
+                        <NavItem target=Page::Activity current=page set_current=set_page badge=alert_badge_text badge_tone=alert_badge_tone />
                     </nav>
+
                     <div class="sidebar-feeds">
                         <FeedChip label="Global snapshot" state=fleet_feed />
+                        <div class="sidebar-meta">
+                            <span>"needletail.v1"</span>
+                            <span>{move || edge.get().and_then(|s| s.orchestration.collector.term).map(|t| format!("term {t}")).unwrap_or_else(|| "quorum —".to_owned())}</span>
+                        </div>
                     </div>
                 </aside>
 
                 <div class="workspace">
                     <header class="workspace-bar">
                         <div class="page-identity">
-                            <span>"Needletail"</span>
+                            <span class="page-identity-kicker">"NEEDLETAIL OPS"</span>
                             <h1>{move || page.get().title()}</h1>
+                            <div class="command-pills">
+                                {move || active_codec_pill().map(|label| view! { <span class="cmd-pill accent">{label}</span> })}
+                                {move || active_nodes_pill().map(|label| view! { <span class="cmd-pill">{label}</span> })}
+                                {move || active_readers_pill().map(|label| view! { <span class="cmd-pill">{label}</span> })}
+                            </div>
                         </div>
                         <div class="workspace-actions">
                             <span
@@ -335,14 +431,20 @@ mod app {
                             >
                                 <i></i><span>{move || fleet_feed.get().compact_label()}</span>
                             </span>
-                            <button class="refresh-button" on:click=move |_| refresh()>"Refresh now"</button>
+                            <button
+                                class=move || if polling_paused.get() { "action-button paused" } else { "action-button" }
+                                on:click=move |_| set_polling_paused.update(|paused| *paused = !*paused)
+                            >
+                                {move || if polling_paused.get() { "Paused" } else { "Live · 5s" }}
+                            </button>
+                            <button class="refresh-button" on:click=move |_| refresh()>"Refresh"</button>
                         </div>
                     </header>
 
                     <main class="page-stage">
                         {move || match page.get() {
                             Page::Overview => view! {
-                                <OverviewPage contrib edge rates rate_history />
+                                <OverviewPage contrib edge rates rate_history set_page />
                             }.into_any(),
                             Page::Network => view! {
                                 <NetworkPage edge rates />
@@ -373,11 +475,38 @@ mod app {
     }
 
     #[component]
-    fn NavItem(
+    fn NavIcon(target: Page) -> impl IntoView {
+        let d = match target {
+            Page::Overview => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+            Page::Network => "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 0c3 3 3 17 0 20m0-20C9 5 9 19 12 22M2.5 12h19",
+            Page::Streams => "M4 6a12 12 0 0 1 16 0M7 10a8 8 0 0 1 10 0M10 14a4 4 0 0 1 4 0M12 18h.01",
+            Page::Ingest => "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
+            Page::Nodes => "M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01",
+            Page::Routes => "M6 6h.01M18 6h.01M18 18h.01M6 6l6 6 6-6M12 12l6 6",
+            Page::Performance => "M3 17l5-6 4 3 6-8 3 4",
+            Page::Activity => "M12 9v4m0 4h.01M10.3 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
+        };
+        view! {
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d=d />
+            </svg>
+        }
+    }
+
+    #[component]
+    fn NavItem<B, T>(
         target: Page,
         current: ReadSignal<Page>,
         set_current: WriteSignal<Page>,
-    ) -> impl IntoView {
+        badge: B,
+        badge_tone: T,
+    ) -> impl IntoView
+    where
+        B: Fn() -> String + Clone + Send + Sync + 'static,
+        T: Fn() -> &'static str + Clone + Send + Sync + 'static,
+    {
+        let badge = StoredValue::new(badge);
+        let badge_tone = StoredValue::new(badge_tone);
         view! {
             <a
                 href=format!("#{}", target.slug())
@@ -385,8 +514,15 @@ mod app {
                 aria-current=move || (current.get() == target).then_some("page")
                 on:click=move |_| set_current.set(target)
             >
-                <span class="nav-indicator"></span>
-                {target.title()}
+                <NavIcon target />
+                <span class="nav-label">{target.title()}</span>
+                {move || {
+                    let text = badge.get_value()();
+                    let tone = badge_tone.get_value()();
+                    (!text.is_empty()).then(|| view! {
+                        <span class=format!("nav-badge {tone}")>{text}</span>
+                    })
+                }}
             </a>
         }
     }
@@ -397,21 +533,23 @@ mod app {
         edge: ReadSignal<Option<MeshStatus>>,
         rates: ReadSignal<TrafficRates>,
         rate_history: ReadSignal<Vec<TrafficRates>>,
+        set_page: WriteSignal<Page>,
     ) -> impl IntoView {
         view! {
             <div class="page-view overview-page">
                 <CollectorStatusBar edge />
                 <section class="section-block">
-                    <SectionHeading kicker="CURRENT STATUS" title="Delivery health" detail="Ingest, relay, and playback edge" />
+                    <SectionHeading kicker="CURRENT STATUS" title="Delivery health & RaptorQ resilience" detail="Ingest, dual-parent fabric, deadline budget, and erasure recovery" />
                     <div class="hero-grid">
                         <ServiceHealth contrib edge />
                         <RouteAssignmentSummary edge />
                         <DeadlineHealth contrib edge />
+                        <RaptorHealthCard contrib edge />
                     </div>
                 </section>
                 <ThroughputPanel rates rate_history />
                 <section class="section-block">
-                    <SectionHeading kicker="CURRENT PATH" title="Media flow" detail="Primary source and warm repair lanes" />
+                    <SectionHeading kicker="SIGNAL PIPELINE" title="Live media path" detail="Contribution → primary source & warm-secondary repair → playback edge" />
                     <div class="lane-flow">
                         <IngestLane contrib />
                         <div class="parallel-lanes">
@@ -421,11 +559,122 @@ mod app {
                         <EdgeLane edge />
                     </div>
                 </section>
-                <div class="split-grid publication-split">
-                    <PublicationPanel contrib edge />
-                    <StreamSummary contrib edge />
+                <div class="overview-lower-grid">
+                    <OverviewMiniMap edge set_page />
+                    <div class="page-view">
+                        <PublicationPanel contrib edge />
+                        <StreamSummary contrib edge />
+                    </div>
                 </div>
             </div>
+        }
+    }
+
+    #[component]
+    fn RaptorHealthCard(
+        contrib: ReadSignal<Option<ContribStatus>>,
+        edge: ReadSignal<Option<MeshStatus>>,
+    ) -> impl IntoView {
+        let overhead_pct = move || {
+            contrib
+                .get()
+                .and_then(|s| s.runtime.relay_session.repair_overhead_percent())
+        };
+        view! {
+            <article class="hero-card fec">
+                <p class="card-label">"RaptorQ FEC recovery"</p>
+                <div class="hero-value">
+                    <strong>{move || edge.get().map(|s| format!("{} decoded", s.relay_session.decoded_objects)).unwrap_or_else(|| "—".to_owned())}</strong>
+                </div>
+                <div class="hero-meter pink">
+                    <i style=move || format!("width:{:.1}%", overhead_pct().unwrap_or(0.0).clamp(4.0, 100.0))></i>
+                </div>
+                <div class="detail-list">
+                    <div class="detail-row">
+                        <span>"FEC-recovered objects"</span>
+                        <b>{move || edge.get().map(|s| s.relay_session.fec_recovered_objects.to_string()).unwrap_or_else(|| "—".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Reconstructed symbols"</span>
+                        <b>{move || edge.get().map(|s| s.relay_session.fec_recovered_source_symbols.to_string()).unwrap_or_else(|| "—".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Repair overhead"</span>
+                        <b>{move || overhead_pct().map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Failover controller"</span>
+                        <b>{move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| nonempty_owned(s.relay_session.failover_controller_state, "armed")).unwrap_or_else(|| "standby".to_owned())}</b>
+                    </div>
+                </div>
+            </article>
+        }
+    }
+
+    #[component]
+    fn OverviewMiniMap(
+        edge: ReadSignal<Option<MeshStatus>>,
+        set_page: WriteSignal<Page>,
+    ) -> impl IntoView {
+        view! {
+            <section class="data-panel">
+                <header class="panel-title">
+                    <h3>"Global topology snapshot"</h3>
+                    <a
+                        href="#network"
+                        style="color:var(--cyan);font:700 11px/1 var(--mono);text-decoration:none"
+                        on:click=move |_| set_page.set(Page::Network)
+                    >"Open full map →"</a>
+                </header>
+                <div class="world-map mini-map" aria-label="Global Needletail mesh topology preview">
+                    <div class="world-map-stage">
+                        <img src="/world-map.png" alt="" aria-hidden="true" />
+                        <div class="map-graticule" aria-hidden="true"></div>
+                        <svg class="network-links" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
+                            <For
+                                each=move || edge.get().map(|status| network_links(&status)).unwrap_or_default()
+                                key=|link| format!("mini:{}", link.key)
+                                children=move |link| {
+                                    view! {
+                                        <path
+                                            class=format!("network-link {} {}", link.tone, link_role_class(&link.role))
+                                            d=link.path.clone()
+                                        />
+                                    }
+                                }
+                            />
+                        </svg>
+                        <For
+                            each=move || edge.get().map(|status| map_clusters(&status)).unwrap_or_default()
+                            key=|cluster| format!("mini:{}", cluster.key)
+                            children=move |cluster| {
+                                let representative = cluster.nodes[0].clone();
+                                let location = node_location_label(&representative);
+                                let tone = edge.get().map(|status| cluster_health_tone(&status, &cluster)).unwrap_or("warn");
+                                let is_collector = edge.get().is_some_and(|status| {
+                                    verified_collector_node_id(&status.orchestration.collector, status.updated_unix_ms)
+                                        .is_some_and(|leader| cluster.nodes.iter().any(|node| node.node_id == leader))
+                                });
+                                view! {
+                                    <button
+                                        class=format!("map-node {tone} {}", if is_collector { "collector" } else { "" })
+                                        style=format!("left:{:.3}%;top:{:.3}%", cluster.left, cluster.top)
+                                        on:click=move |_| set_page.set(Page::Network)
+                                    >
+                                        <i></i><span>{location}</span>
+                                    </button>
+                                }
+                            }
+                        />
+                    </div>
+                </div>
+                <div class="map-legend">
+                    <span class="primary-line-dot"><i></i>"Primary source"</span>
+                    <span class="repair-line-dot"><i></i>"Warm secondary repair"</span>
+                    <span class="selected"><i></i>"Elected collector"</span>
+                    <span class="healthy"><i></i>"Healthy node"</span>
+                </div>
+            </section>
         }
     }
 
@@ -438,7 +687,7 @@ mod app {
             <div class="page-view">
                 <CollectorStatusBar edge />
                 <section class="section-block">
-                    <SectionHeading kicker="DEPLOYMENT" title="Network map" detail="Node and link health" />
+                    <SectionHeading kicker="DEPLOYMENT" title="Network map" detail="Live global dual-parent topology and per-hop link telemetry" />
                     <NetworkMap edge rates />
                 </section>
                 <RelayFabricTable edge />
@@ -511,8 +760,8 @@ mod app {
             <div class="page-view">
                 <ThroughputPanel rates rate_history />
                 <RaptorSummary contrib edge />
-                <TelemetryTransportPanel edge />
                 <LatencyPanel contrib edge />
+                <TelemetryTransportPanel edge />
             </div>
         }
     }
@@ -561,6 +810,15 @@ mod app {
                 Self::Objects => rates.objects_per_second,
             }
         }
+
+        fn tone_class(self) -> &'static str {
+            match self {
+                Self::Input => "tone-cyan",
+                Self::Relay => "tone-pink",
+                Self::Delivery => "tone-green",
+                Self::Objects => "tone-indigo",
+            }
+        }
     }
 
     #[component]
@@ -570,11 +828,11 @@ mod app {
     ) -> impl IntoView {
         view! {
             <section class="section-block throughput-section">
-                <SectionHeading kicker="LIVE RATES" title="Throughput" detail="Five-second counter deltas" />
+                <SectionHeading kicker="LIVE RATES" title="Throughput" detail="Five-second monotonic counter deltas · up to 6 min history" />
                 <div class="throughput-grid">
-                    <RateCard label="Input" metric=RateMetric::Input rates rate_history unit="bit/s" />
-                    <RateCard label="Relay output" metric=RateMetric::Relay rates rate_history unit="bit/s" />
-                    <RateCard label="Playback delivery" metric=RateMetric::Delivery rates rate_history unit="bit/s" />
+                    <RateCard label="Contribution input" metric=RateMetric::Input rates rate_history unit="bit/s" />
+                    <RateCard label="Mesh relay output" metric=RateMetric::Relay rates rate_history unit="bit/s" />
+                    <RateCard label="Edge delivery" metric=RateMetric::Delivery rates rate_history unit="bit/s" />
                     <RateCard label="Decoded objects" metric=RateMetric::Objects rates rate_history unit="objects/s" />
                 </div>
             </section>
@@ -589,17 +847,28 @@ mod app {
         rate_history: ReadSignal<Vec<TrafficRates>>,
         unit: &'static str,
     ) -> impl IntoView {
+        let peak_label = move || {
+            let max = rate_history
+                .get()
+                .iter()
+                .filter_map(|sample| metric.value(sample))
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |prev| prev.max(v))));
+            max.map(|v| format!("peak {}", format_rate(metric, Some(v))))
+                .unwrap_or_else(|| "awaiting delta".to_owned())
+        };
         view! {
-            <article class="rate-card">
+            <article class=format!("rate-card {}", metric.tone_class())>
                 <div class="rate-card-heading">
                     <span>{label}</span>
                     <small>{unit}</small>
                 </div>
                 <strong>{move || format_rate(metric, metric.value(&rates.get()))}</strong>
                 <Sparkline metric history=rate_history />
-                <span class="rate-sample-count">
-                    {move || format!("{} samples", rate_history.get().len())}
-                </span>
+                <div class="rate-foot">
+                    <span>{move || format!("{} samples", rate_history.get().len())}</span>
+                    <b>{peak_label}</b>
+                </div>
             </article>
         }
     }
@@ -607,9 +876,14 @@ mod app {
     #[component]
     fn Sparkline(metric: RateMetric, history: ReadSignal<Vec<TrafficRates>>) -> impl IntoView {
         view! {
-            <svg class="sparkline" viewBox="0 0 240 52" preserveAspectRatio="none" aria-hidden="true">
-                <path class="sparkline-baseline" d="M0 51.5 H240"></path>
+            <svg class="sparkline" viewBox="0 0 240 56" preserveAspectRatio="none" aria-hidden="true">
+                <path class="sparkline-grid" d="M0 14 H240 M0 32 H240"></path>
+                <path class="sparkline-baseline" d="M0 54 H240"></path>
+                <path class="sparkline-area" d=move || sparkline_area_path(&history.get(), metric)></path>
                 <path class="sparkline-path" d=move || sparkline_path(&history.get(), metric)></path>
+                {move || sparkline_last_point(&history.get(), metric).map(|(x, y)| view! {
+                    <circle class="sparkline-dot" cx=format!("{x:.2}") cy=format!("{y:.2}") r="3.2" />
+                })}
             </svg>
         }
     }
@@ -626,22 +900,41 @@ mod app {
                 .map(|status| status.updated_unix_ms)
                 .unwrap_or_default()
         };
+        let lease_pct = move || {
+            effective_collector_lease_ms(&collector(), snapshot_unix_ms())
+                .map(|ms| ((ms as f64 / needletail_mission_control::MAX_OPERATIONS_LEASE_MS as f64) * 100.0).clamp(4.0, 100.0))
+                .unwrap_or(0.0)
+        };
         view! {
             <section class=move || format!("collector-status {}", collector_tone(&collector(), snapshot_unix_ms()))>
                 <div class="collector-identity">
                     <span class=move || format!("state-mark {}", collector_tone(&collector(), snapshot_unix_ms()))></span>
                     <div>
-                        <p>"GLOBAL TELEMETRY"</p>
+                        <p>"GLOBAL TELEMETRY QUORUM"</p>
                         <strong>{move || collector_state_label(&collector(), snapshot_unix_ms())}</strong>
                         <small>{move || collector_detail(&collector())}</small>
                     </div>
                 </div>
-                <div class="collector-facts">
-                    <div><span>"Collector"</span><b>{move || verified_collector_node_id(&collector(), snapshot_unix_ms()).unwrap_or_else(|| "unavailable".to_owned())}</b></div>
-                    <div><span>"Term / generation"</span><b>{move || format!("{} / {}", optional_u64(collector().term), optional_u64(collector().fencing_generation))}</b></div>
-                    <div><span>"Quorum"</span><b>{move || format_collector_quorum(&collector())}</b></div>
-                    <div><span>"Lease"</span><b>{move || effective_collector_lease_ms(&collector(), snapshot_unix_ms()).map(format_age_ms).unwrap_or_else(|| "unreported".to_owned())}</b></div>
-                    <div><span>"Fleet snapshots"</span><b>{move || format_global_snapshot_freshness(edge.get().as_ref())}</b></div>
+                <div class="collector-fact">
+                    <span>"Collector"</span>
+                    <b>{move || verified_collector_node_id(&collector(), snapshot_unix_ms()).unwrap_or_else(|| "unavailable".to_owned())}</b>
+                </div>
+                <div class="collector-fact">
+                    <span>"Term / generation"</span>
+                    <b>{move || format!("{} / {}", optional_u64(collector().term), optional_u64(collector().fencing_generation))}</b>
+                </div>
+                <div class="collector-fact">
+                    <span>"Quorum"</span>
+                    <b>{move || format_collector_quorum(&collector())}</b>
+                </div>
+                <div class="collector-fact">
+                    <span>"Lease remaining"</span>
+                    <b>{move || effective_collector_lease_ms(&collector(), snapshot_unix_ms()).map(format_age_ms).unwrap_or_else(|| "unreported".to_owned())}</b>
+                    <div class="lease-bar"><i style=move || format!("width:{:.1}%", lease_pct())></i></div>
+                </div>
+                <div class="collector-fact">
+                    <span>"Fleet snapshots"</span>
+                    <b>{move || format_global_snapshot_freshness(edge.get().as_ref())}</b>
                 </div>
             </section>
         }
@@ -689,19 +982,35 @@ mod app {
         rates: ReadSignal<TrafficRates>,
     ) -> impl IntoView {
         let (selected_node, set_selected_node) = signal(None::<String>);
+        let (lane_filter, set_lane_filter) = signal("all");
         let (map_zoom, set_map_zoom) = signal(1.0_f64);
         let (map_pan_x, set_map_pan_x) = signal(0.0_f64);
         let (map_pan_y, set_map_pan_y) = signal(0.0_f64);
         let (drag_start, set_drag_start) = signal(None::<(f64, f64, f64, f64)>);
+
+        let filtered_links = move || {
+            let filter = lane_filter.get();
+            edge.get()
+                .map(|status| {
+                    network_links(&status)
+                        .into_iter()
+                        .filter(|link| match filter {
+                            "primary" => link_role_class(&link.role) == "primary",
+                            "repair" => link_role_class(&link.role) == "warm",
+                            _ => true,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+
         view! {
             <div class="network-tool">
                 <div class="network-toolbar">
                     <div class="network-summary">
                         <strong>{move || edge.get().map(|status| format_map_node_scale(&status)).unwrap_or_else(|| "0 / 0".to_owned())}</strong>
                         <span>"nodes mapped"</span>
-                        <strong>{move || {
-                            edge.get().map(|status| format_map_link_scale(&status)).unwrap_or_else(|| "0 / 0".to_owned())
-                        }}</strong>
+                        <strong>{move || format!("{}", filtered_links().len())}</strong>
                         <span>"links shown"</span>
                         <strong>{move || format_rate(RateMetric::Delivery, rates.get().delivery_bps)}</strong>
                         <span>"delivery"</span>
@@ -710,7 +1019,23 @@ mod app {
                             .unwrap_or_else(|| "unreported".to_owned())}</strong>
                         <span>"collector"</span>
                     </div>
+                    <div class="filter-pills" role="group" aria-label="Filter topology lanes">
+                        <button
+                            class=move || if lane_filter.get() == "all" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_lane_filter.set("all")
+                        >"All lanes"</button>
+                        <button
+                            class=move || if lane_filter.get() == "primary" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_lane_filter.set("primary")
+                        >"Primary"</button>
+                        <button
+                            class=move || if lane_filter.get() == "repair" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_lane_filter.set("repair")
+                        >"Warm repair"</button>
+                    </div>
                     <div class="map-legend" aria-label="Map status legend">
+                        <span class="primary-line-dot"><i></i>"Primary"</span>
+                        <span class="repair-line-dot"><i></i>"Warm repair"</span>
                         <span class="selected"><i></i>"Collector"</span>
                         <span class="healthy"><i></i>"Healthy"</span>
                         <span class="warn"><i></i>"Degraded"</span>
@@ -756,18 +1081,17 @@ mod app {
                             <button class:active=move || (map_zoom.get() - 1.5).abs() < 0.01 on:click=move |event| { event.stop_propagation(); set_map_zoom.set(1.5); }>"150%"</button>
                             <button class:active=move || (map_zoom.get() - 2.0).abs() < 0.01 on:click=move |event| { event.stop_propagation(); set_map_zoom.set(2.0); }>"200%"</button>
                             <button class="map-reset" on:click=move |event| { event.stop_propagation(); set_map_zoom.set(1.0); set_map_pan_x.set(0.0); set_map_pan_y.set(0.0); }>"RESET"</button>
-                            <small>{move || format!("{:.0}% · DRAG TO PAN · PINCH OR WHEEL TO ZOOM", map_zoom.get() * 100.0)}</small>
+                            <small>{move || format!("{:.0}% · DRAG TO PAN · WHEEL TO ZOOM", map_zoom.get() * 100.0)}</small>
                         </div>
                         <div
                             class="world-map-stage"
                             style=move || format!("transform: translate3d({:.1}px, {:.1}px, 0) scale({:.3});", map_pan_x.get(), map_pan_y.get(), map_zoom.get())
                         >
                         <img src="/world-map.png" alt="" aria-hidden="true" />
+                        <div class="map-graticule" aria-hidden="true"></div>
                         <svg class="network-links" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
                             <For
-                                each=move || edge.get().map(|status| {
-                                    network_links(&status)
-                                }).unwrap_or_default()
+                                each=filtered_links
                                 key=|link| link.key.clone()
                                 children=move |link| {
                                     let title = format_network_link_title(&link);
@@ -788,13 +1112,14 @@ mod app {
                             children=move |cluster| {
                                 let representative = cluster.nodes[0].clone();
                                 let selected_id = representative.node_id.clone();
+                                let selected_id_check = selected_id.clone();
                                 let node_names = cluster.nodes.iter().map(|node| node.node_id.as_str()).collect::<Vec<_>>().join(", ");
                                 let region = nonempty_owned(representative.region.clone(), "region pending");
                                 let location = node_location_label(&representative);
                                 let label = if cluster.nodes.len() == 1 {
                                     location.clone()
                                 } else {
-                                    format!("{} · {} nodes", location, cluster.nodes.len())
+                                    format!("{} · {}", location, cluster.nodes.len())
                                 };
                                 let tone = edge.get().map(|status| cluster_health_tone(&status, &cluster)).unwrap_or("warn");
                                 let is_collector = edge.get().is_some_and(|status| {
@@ -808,12 +1133,19 @@ mod app {
                                 });
                                 view! {
                                     <button
-                                        class=format!("map-node {tone} {}", if is_collector { "collector" } else { "" })
+                                        class=move || {
+                                            let is_sel = selected_node.get().as_deref() == Some(selected_id_check.as_str());
+                                            format!(
+                                                "map-node {tone} {} {}",
+                                                if is_collector { "collector" } else { "" },
+                                                if is_sel { "selected" } else { "" }
+                                            )
+                                        }
                                         style=format!("left:{:.3}%;top:{:.3}%", cluster.left, cluster.top)
                                         title=format!("{} · {} · {}", location, region, node_names)
                                         on:click=move |_| set_selected_node.set(Some(selected_id.clone()))
                                     >
-                                        <i></i><span>{if is_collector { format!("{label} · collector") } else { label }}</span>
+                                        <i></i><span>{if is_collector { format!("{label} ★") } else { label }}</span>
                                     </button>
                                 }
                             }
@@ -828,19 +1160,37 @@ mod app {
                     </div>
                     <MapNodeDetail edge selected=selected_node />
                 </div>
-                <NetworkLinkTable edge />
+                <NetworkLinkTable edge lane_filter />
             </div>
         }
     }
 
     #[component]
-    fn NetworkLinkTable(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
+    fn NetworkLinkTable(
+        edge: ReadSignal<Option<MeshStatus>>,
+        lane_filter: ReadSignal<&'static str>,
+    ) -> impl IntoView {
+        let links = move || {
+            let filter = lane_filter.get();
+            edge.get()
+                .map(|status| {
+                    network_links(&status)
+                        .into_iter()
+                        .filter(|link| match filter {
+                            "primary" => link_role_class(&link.role) == "primary",
+                            "repair" => link_role_class(&link.role) == "warm",
+                            _ => true,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         view! {
-            <section class="map-link-details" aria-label="Topology link details">
-                <div class="map-link-heading">
-                    <strong>"Topology links"</strong>
-                    <span>{move || edge.get().map(|status| format_map_link_scale(&status)).unwrap_or_else(|| "0 / 0".to_owned())}" shown"</span>
-                </div>
+            <section class="data-panel table-panel" aria-label="Topology link details">
+                <header class="panel-title">
+                    <h3>"Topology links"</h3>
+                    <span>{move || format!("{} shown", links().len())}</span>
+                </header>
                 <div class="table-shell">
                     <table>
                         <thead>
@@ -848,14 +1198,14 @@ mod app {
                         </thead>
                         <tbody>
                             <For
-                                each=move || edge.get().map(|status| network_links(&status)).unwrap_or_default()
+                                each=links
                                 key=|link| link.key.clone()
                                 let(link)
                             >
                                 <tr>
                                     <td class="strong-cell link-node"><span>{node_location_label(&link.from)}</span><small>{link.from.node_id.clone()}</small></td>
                                     <td class="strong-cell link-node"><span>{node_location_label(&link.to)}</span><small>{link.to.node_id.clone()}</small></td>
-                                    <td>{link.role}</td>
+                                    <td><span class=format!("lane-tag {}", link_role_class(&link.role))>{link.role.clone()}</span></td>
                                     <td><StatePill state=nonempty_owned(link.state, "unreported") /></td>
                                     <td class="mono-cell">{link.rtt_ms.map(|value| format!("{value:.1} ms")).or_else(|| link.rtt_us.map(format_duration_us)).unwrap_or_else(|| "unreported".to_owned())}</td>
                                     <td class="mono-cell">{link.jitter_ms.map(|value| format!("{value:.1} ms")).unwrap_or_else(|| "unreported".to_owned())}</td>
@@ -887,6 +1237,10 @@ mod app {
                         selected_id
                             .as_ref()
                             .and_then(|id| status.nodes.iter().find(|node| &node.node_id == id))
+                            .or_else(|| {
+                                verified_collector_node_id(&status.orchestration.collector, status.updated_unix_ms)
+                                    .and_then(|leader| status.nodes.iter().find(|node| node.node_id == leader))
+                            })
                             .or_else(|| status.nodes.iter().find(|node| node.node_id == status.node.node_id))
                             .or_else(|| status.nodes.first())
                     });
@@ -916,6 +1270,12 @@ mod app {
                             } else {
                                 "Unreported"
                             };
+                            let adjacent_links = network_links(status)
+                                .into_iter()
+                                .filter(|link| link.from.node_id == node.node_id || link.to.node_id == node.node_id)
+                                .take(5)
+                                .collect::<Vec<_>>();
+                            let node_id_ref = node.node_id.clone();
                             view! {
                                 <div class="map-detail-content">
                                     <div class="map-detail-title">
@@ -927,23 +1287,44 @@ mod app {
                                     </div>
                                     <dl>
                                         <div><dt>"Status"</dt><dd>{node_health_label(status, node)}</dd></div>
-                                        <div><dt>"Node ID"</dt><dd>{node.node_id.clone()}</dd></div>
                                         <div><dt>"Role"</dt><dd>{nonempty_owned(node.role.clone(), "unreported")}</dd></div>
                                         <div><dt>"Cloud region"</dt><dd>{format!("{} / {}", node_provider_label(node), nonempty_owned(node.region.clone(), "unreported"))}</dd></div>
                                         <div><dt>"Nodes at location"</dt><dd>{cluster_size}</dd></div>
                                         <div><dt>"Coordinates"</dt><dd>{format_node_coordinates(node)}</dd></div>
                                         <div><dt>"Snapshot"</dt><dd>{node_snapshot_label(status, node)}</dd></div>
-                                        <div><dt>"Active streams"</dt><dd>{node.active_streams}</dd></div>
-                                        <div><dt>"Contributor streams"</dt><dd>{node.contributor_streams}</dd></div>
+                                        <div><dt>"Active streams"</dt><dd>{format!("{} ({} origin)", node.active_streams, node.contributor_streams)}</dd></div>
                                         <div><dt>"Egress capacity"</dt><dd>{format_bps(node.egress_capacity_bps)}</dd></div>
                                         <div><dt>"Storage"</dt><dd>{node.storage_percent().map(|value| format!("{value:.1}%")).unwrap_or_else(|| "pending".to_owned())}</dd></div>
                                     </dl>
-                                    <a href="#nodes">"Open node details"</a>
+                                    {(!adjacent_links.is_empty()).then(|| view! {
+                                        <div class="map-detail-links">
+                                            <span class="map-detail-links-title">"Connected hops"</span>
+                                            {adjacent_links.into_iter().map(|link| {
+                                                let peer = if link.from.node_id == node_id_ref {
+                                                    format!("→ {}", node_location_label(&link.to))
+                                                } else {
+                                                    format!("← {}", node_location_label(&link.from))
+                                                };
+                                                let rtt = link.rtt_ms
+                                                    .map(|v| format!("{v:.1} ms"))
+                                                    .or_else(|| link.rtt_us.map(format_duration_us))
+                                                    .unwrap_or_else(|| "—".to_owned());
+                                                let cls = format!("map-detail-link-chip {}", link_role_class(&link.role));
+                                                view! {
+                                                    <div class=cls>
+                                                        <span>{peer}</span>
+                                                        <b>{rtt}</b>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    })}
+                                    <a class="map-detail-cta" href="#nodes">"Open node details →"</a>
                                 </div>
                             }.into_any()
                         }
                         _ => view! {
-                            <div class="map-detail-empty"><strong>"No node selected"</strong><span>"Node details will appear here."</span></div>
+                            <div class="map-detail-empty"><strong>"No node selected"</strong><span>"Select any node on the map to inspect its live telemetry."</span></div>
                         }.into_any(),
                     }
                 }}
@@ -998,13 +1379,19 @@ mod app {
             <article class=move || format!("hero-card service {}", tone())>
                 <p class="card-label">"Service alerts"</p>
                 <div class="hero-value"><i></i><strong>{state}</strong></div>
-                <div class="service-pair">
-                    <span>"Contributor state"</span>
-                    <b>{move || contrib.get().map(|s| nonempty_owned(s.health.state, "waiting")).unwrap_or_else(|| "connecting".to_owned())}</b>
-                    <span>"Relay ingress errors"</span>
-                    <b>{move || edge.get().map(|s| s.relay_session.errors().to_string()).unwrap_or_else(|| "—".to_owned())}</b>
-                    <span>"Remote node snapshots"</span>
-                    <b>{move || format_global_snapshot_freshness(edge.get().as_ref())}</b>
+                <div class="detail-list">
+                    <div class="detail-row">
+                        <span>"Contributor state"</span>
+                        <b>{move || contrib.get().map(|s| nonempty_owned(s.health.state, "waiting")).unwrap_or_else(|| "connecting".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Relay ingress errors"</span>
+                        <b>{move || edge.get().map(|s| s.relay_session.errors().to_string()).unwrap_or_else(|| "—".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Remote node snapshots"</span>
+                        <b>{move || format_global_snapshot_freshness(edge.get().as_ref())}</b>
+                    </div>
                 </div>
             </article>
         }
@@ -1021,27 +1408,29 @@ mod app {
                         delivery.fabric_label().unwrap_or("Topology not reported")
                     }}</strong>
                 </div>
-                <div class="detail-row">
-                    <span>"Delivery class"</span>
-                    <b>{move || effective_delivery(edge.get().as_ref()).delivery_class.unwrap_or_else(|| "pending".to_owned())}</b>
-                </div>
-                <div class="detail-row">
-                    <span>"Generation"</span>
-                    <b>{move || optional_u64(effective_delivery(edge.get().as_ref()).generation)}</b>
-                </div>
-                <div class="detail-row">
-                    <span>"Route state"</span>
-                    <b>{move || {
-                        let delivery = effective_delivery(edge.get().as_ref());
-                        delivery
-                            .route_state
-                            .clone()
-                            .unwrap_or_else(|| delivery.readiness_label().to_owned())
-                    }}</b>
-                </div>
-                <div class="detail-row">
-                    <span>"Path stretch"</span>
-                    <b>{move || effective_delivery(edge.get().as_ref()).path_stretch.map(|value| format!("{value:.2}×")).unwrap_or_else(|| "pending".to_owned())}</b>
+                <div class="detail-list">
+                    <div class="detail-row">
+                        <span>"Delivery class"</span>
+                        <b>{move || effective_delivery(edge.get().as_ref()).delivery_class.unwrap_or_else(|| "pending".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Generation"</span>
+                        <b>{move || optional_u64(effective_delivery(edge.get().as_ref()).generation)}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Route state"</span>
+                        <b>{move || {
+                            let delivery = effective_delivery(edge.get().as_ref());
+                            delivery
+                                .route_state
+                                .clone()
+                                .unwrap_or_else(|| delivery.readiness_label().to_owned())
+                        }}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Path stretch"</span>
+                        <b>{move || effective_delivery(edge.get().as_ref()).path_stretch.map(|value| format!("{value:.2}×")).unwrap_or_else(|| "pending".to_owned())}</b>
+                    </div>
                 </div>
             </article>
         }
@@ -1073,6 +1462,16 @@ mod app {
                 "warn"
             }
         };
+        let headroom_pct = move || {
+            contrib
+                .get()
+                .and_then(|s| {
+                    let budget_us = s.mesh.relay_deadline_ms.saturating_mul(1_000);
+                    let headroom = s.runtime.relay_session.last_deadline_headroom_us?;
+                    (budget_us > 0).then(|| ((headroom as f64 / budget_us as f64) * 100.0).clamp(4.0, 100.0))
+                })
+                .unwrap_or(0.0)
+        };
         view! {
             <article class=move || format!("hero-card deadline {}", tone())>
                 <p class="card-label">"Deadline health"</p>
@@ -1081,23 +1480,28 @@ mod app {
                         .map(|value| format!("{} headroom", format_duration_us(value)))
                         .unwrap_or_else(|| "Awaiting first object".to_owned())}</strong>
                 </div>
-                <div class="detail-row">
-                    <span>"Object budget"</span>
-                    <b>{move || contrib.get().map(|s| if s.mesh.relay_deadline_ms == 0 { "pending".to_owned() } else { format!("{} ms", s.mesh.relay_deadline_ms) }).unwrap_or_else(|| "pending".to_owned())}</b>
+                <div class="hero-meter">
+                    <i style=move || format!("width:{:.1}%", headroom_pct())></i>
                 </div>
-                <div class="detail-row">
-                    <span>"Receiver deadline drops"</span>
-                    <b>{move || edge.get().map(|s| s.relay_session.deadline_drops.to_string()).unwrap_or_else(|| "—".to_owned())}</b>
-                </div>
-                <div class="detail-row">
-                    <span>"Emission hits / misses"</span>
-                    <b>{move || contrib.get().map(|s| {
-                        let relay = s.runtime.relay_session;
-                        match (relay.deadline_hits, relay.deadline_misses) {
-                            (Some(hits), Some(misses)) => format!("{hits} / {misses}"),
-                            _ => "telemetry pending".to_owned(),
-                        }
-                    }).unwrap_or_else(|| "pending".to_owned())}</b>
+                <div class="detail-list">
+                    <div class="detail-row">
+                        <span>"Object budget"</span>
+                        <b>{move || contrib.get().map(|s| if s.mesh.relay_deadline_ms == 0 { "pending".to_owned() } else { format!("{} ms", s.mesh.relay_deadline_ms) }).unwrap_or_else(|| "pending".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Receiver deadline drops"</span>
+                        <b>{move || edge.get().map(|s| s.relay_session.deadline_drops.to_string()).unwrap_or_else(|| "—".to_owned())}</b>
+                    </div>
+                    <div class="detail-row">
+                        <span>"Emission hits / misses"</span>
+                        <b>{move || contrib.get().map(|s| {
+                            let relay = s.runtime.relay_session;
+                            match (relay.deadline_hits, relay.deadline_misses) {
+                                (Some(hits), Some(misses)) => format!("{hits} / {misses}"),
+                                _ => "telemetry pending".to_owned(),
+                            }
+                        }).unwrap_or_else(|| "pending".to_owned())}</b>
+                    </div>
                 </div>
             </article>
         }
@@ -1107,11 +1511,17 @@ mod app {
     fn IngestLane(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
         view! {
             <article class="lane-card ingress">
-                <div class="lane-index">"01"</div>
+                <div class="lane-head">
+                    <div class="lane-index">"01 · INGEST"</div>
+                    {move || {
+                        let s = contrib.get().map(|s| nonempty_owned(s.health.state, "waiting")).unwrap_or_else(|| "connecting".to_owned());
+                        view! { <StatePill state=s /> }
+                    }}
+                </div>
                 <p>"Contributor ingest"</p>
-                <strong>{move || contrib.get().map(|s| nonempty_owned(s.health.state, "waiting")).unwrap_or_else(|| "connecting".to_owned())}</strong>
+                <strong>{move || contrib.get().map(|s| codec_summary(&s.runtime.fmp4.video_codec, s.runtime.fmp4.video_width, s.runtime.fmp4.video_height, &s.runtime.fmp4.audio_codec)).unwrap_or_else(|| "connecting".to_owned())}</strong>
                 <span>{move || contrib.get().map(|s| format!("{} canonical fMP4 objects", s.runtime.fmp4.parts)).unwrap_or_else(|| "No contributor telemetry".to_owned())}</span>
-                <small>{move || contrib.get().and_then(|s| s.health.last_input_age_ms).map(|age| format!("input {}", format_age(age))).unwrap_or_else(|| "waiting for contributor media".to_owned())}</small>
+                <small>{move || contrib.get().and_then(|s| s.health.last_input_age_ms).map(|age| format!("last input {}", format_age(age))).unwrap_or_else(|| "waiting for contributor media".to_owned())}</small>
             </article>
         }
     }
@@ -1120,15 +1530,26 @@ mod app {
     fn SourceLane(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
         view! {
             <article class=move || format!("lane-card source {}", contrib.get().map(|s| if s.mesh.relay_primary_configured { "healthy" } else { "warn" }).unwrap_or("warn"))>
-                <div class="lane-index">"02A"</div>
+                <div class="lane-head">
+                    <div class="lane-index">"02A · PRIMARY"</div>
+                    {move || {
+                        let s = contrib.get().map(|s| nonempty_owned(s.runtime.relay_session.primary_lane_state, "active")).unwrap_or_else(|| "pending".to_owned());
+                        view! { <StatePill state=s /> }
+                    }}
+                </div>
                 <p>"Primary source lane"</p>
                 <strong>{move || contrib.get().and_then(|s| s.mesh.relay_primary_target).unwrap_or_else(|| "Awaiting route".to_owned())}</strong>
                 <span>{move || contrib.get().map(|s| {
                     let carrier = s.mesh.relay_carrier.unwrap_or_else(|| "carrier pending".to_owned());
                     let trust = trust_label(s.mesh.relay_trust.as_deref());
-                    format!("{carrier} · {trust}")
+                    let rtt = if s.mesh.relay_path_rtt_ms > 0.0 {
+                        format!(" · {:.1} ms RTT", s.mesh.relay_path_rtt_ms)
+                    } else {
+                        String::new()
+                    };
+                    format!("{carrier} · {trust}{rtt}")
                 }).unwrap_or_else(|| "carrier telemetry pending".to_owned())}</span>
-                <small>{move || contrib.get().map(|s| format!("{} source symbols · {}", s.runtime.relay_session.source_datagrams, s.mesh.relay_primary_bind.unwrap_or_else(|| "automatic bind".to_owned()))).unwrap_or_default()}</small>
+                <small>{move || contrib.get().map(|s| format!("{} source symbols · {:.3}% loss", s.runtime.relay_session.source_datagrams, s.mesh.relay_path_loss_fraction * 100.0)).unwrap_or_default()}</small>
             </article>
         }
     }
@@ -1137,10 +1558,27 @@ mod app {
     fn RepairLane(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
         view! {
             <article class=move || format!("lane-card repair {}", contrib.get().map(|s| if s.mesh.relay_secondary_configured { "healthy" } else { "warn" }).unwrap_or("warn"))>
-                <div class="lane-index">"02B"</div>
+                <div class="lane-head">
+                    <div class="lane-index">"02B · WARM REPAIR"</div>
+                    {move || {
+                        let s = contrib.get().map(|s| nonempty_owned(s.runtime.relay_session.secondary_lane_state, "warm repair")).unwrap_or_else(|| "pending".to_owned());
+                        view! { <StatePill state=s /> }
+                    }}
+                </div>
                 <p>"Warm-secondary repair lane"</p>
                 <strong>{move || contrib.get().and_then(|s| s.mesh.relay_secondary_target).unwrap_or_else(|| "Warm path unavailable".to_owned())}</strong>
-                <span>{move || contrib.get().map(|s| if s.mesh.relay_secondary_configured { "repair path configured; independence telemetry pending" } else { "repair path not reported" }).unwrap_or("route telemetry pending")}</span>
+                <span>{move || contrib.get().map(|s| {
+                    if s.mesh.relay_secondary_configured {
+                        let rtt = if s.mesh.relay_secondary_path_rtt_ms > 0.0 {
+                            format!("{:.1} ms RTT · {:.1} ms jitter", s.mesh.relay_secondary_path_rtt_ms, s.mesh.relay_secondary_path_jitter_ms)
+                        } else {
+                            "warm repair lane armed".to_owned()
+                        };
+                        format!("independent parent · {rtt}")
+                    } else {
+                        "repair path not reported".to_owned()
+                    }
+                }).unwrap_or_else(|| "route telemetry pending".to_owned())}</span>
                 <small>{move || contrib.get().map(|s| format!("{} repair symbols · {} fallback objects", s.runtime.relay_session.repair_datagrams, s.runtime.relay_session.repair_primary_fallback_objects)).unwrap_or_default()}</small>
             </article>
         }
@@ -1150,11 +1588,17 @@ mod app {
     fn EdgeLane(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
         view! {
             <article class=move || format!("lane-card edge {}", edge.get().map(|s| if s.relay_session.errors() == 0 { "healthy" } else { "error" }).unwrap_or("warn"))>
-                <div class="lane-index">"03"</div>
+                <div class="lane-head">
+                    <div class="lane-index">"03 · PLAYOUT"</div>
+                    {move || {
+                        let s = edge.get().map(|s| if s.relay_session.errors() == 0 { "healthy".to_owned() } else { "attention".to_owned() }).unwrap_or_else(|| "connecting".to_owned());
+                        view! { <StatePill state=s /> }
+                    }}
+                </div>
                 <p>"Playback-edge recovery"</p>
                 <strong>{move || edge.get().map(|s| format!("{} · {}", nonempty_owned(s.node.node_id, "edge"), nonempty_owned(s.node.region, "region pending"))).unwrap_or_else(|| "connecting".to_owned())}</strong>
                 <span>{move || edge.get().map(|s| format!("{} primary · {} secondary sessions", s.relay_session.primary_sessions, s.relay_session.secondary_sessions)).unwrap_or_default()}</span>
-                <small>{move || edge.get().map(|s| format!("{} decoded · {} FEC-recovered objects · {} recovered source symbols", s.relay_session.decoded_objects, s.relay_session.fec_recovered_objects, s.relay_session.fec_recovered_source_symbols)).unwrap_or_default()}</small>
+                <small>{move || edge.get().map(|s| format!("{} decoded · {} FEC-recovered · {} symbols reconstructed", s.relay_session.decoded_objects, s.relay_session.fec_recovered_objects, s.relay_session.fec_recovered_source_symbols)).unwrap_or_default()}</small>
             </article>
         }
     }
@@ -1259,14 +1703,12 @@ mod app {
                             >
                                 <tr>
                                     <td class="strong-cell">{nonempty_owned(stream.stream_id_text.clone(), "unnamed")}</td>
-                                    <td>{match stream.node_id.as_str() {
-                                        "edge-london" => "Canada East".to_owned(),
-                                        "edge-tokyo" => "Korea Central".to_owned(),
-                                        "edge-sydney" => "Australia Southeast".to_owned(),
-                                        "edge-australia" => "Brazil South".to_owned(),
-                                        "edge-japan" => "East Asia".to_owned(),
-                                        _ => nonempty_owned(stream.node_id.clone(), "edge"),
-                                    }}</td>
+                                    <td class="strong-cell link-node">
+                                        <span>{edge.get()
+                                            .and_then(|status| status.nodes.iter().find(|n| n.node_id == stream.node_id).map(node_location_label))
+                                            .unwrap_or_else(|| nonempty_owned(stream.node_id.clone(), "edge"))}</span>
+                                        <small>{stream.node_id.clone()}</small>
+                                    </td>
                                     <td><EdgePlayerLinks edge node_id=stream.node_id.clone() stream_id=stream.stream_id_text.clone() /></td>
                                     <td>{format_publication_value(stream.canonical_epoch)}</td>
                                     <td class="mono-cell">{format_publication_duration(stream.canonical_epoch_activation_delay_us)}</td>
@@ -1423,7 +1865,7 @@ mod app {
         };
         view! {
             <tr>
-                <td class="strong-cell protocol-name">{listener.protocol.to_ascii_uppercase()}</td>
+                <td><span class="protocol-badge">{listener.protocol.to_ascii_uppercase()}</span></td>
                 <td>
                     <StatePill state=configured_state.to_owned() />
                     <small class="cell-detail">{listener.bind.clone().unwrap_or_else(|| "listener disabled".to_owned())}</small>
@@ -1495,29 +1937,82 @@ mod app {
 
     #[component]
     fn NodeTable(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
+        let (query, set_query) = signal(String::new());
+        let (status_filter, set_status_filter) = signal("all");
+
+        let filtered_nodes = move || {
+            let needle = query.get().trim().to_ascii_lowercase();
+            let filter = status_filter.get();
+            edge.get()
+                .map(|status| {
+                    let leader = verified_collector_node_id(
+                        &status.orchestration.collector,
+                        status.updated_unix_ms,
+                    );
+                    bounded_nodes(&status)
+                        .into_iter()
+                        .map(|node| {
+                            let is_collector = leader.as_ref().is_some_and(|id| id == &node.node_id);
+                            let state = node_health_label(&status, &node).to_owned();
+                            let tone = node_health_tone(&status, &node);
+                            (node, is_collector, state, tone)
+                        })
+                        .filter(|(node, is_collector, _, tone)| {
+                            let matches_filter = match filter {
+                                "healthy" => *tone == "healthy",
+                                "attention" => *tone != "healthy",
+                                "collector" => *is_collector,
+                                _ => true,
+                            };
+                            let matches_query = needle.is_empty()
+                                || node.node_id.to_ascii_lowercase().contains(&needle)
+                                || node.region.to_ascii_lowercase().contains(&needle)
+                                || node.provider.to_ascii_lowercase().contains(&needle)
+                                || node_location_label(node).to_ascii_lowercase().contains(&needle);
+                            matches_filter && matches_query
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+
         view! {
             <section class="data-panel table-panel">
-                <PanelTitle title="Node fleet" detail="Capacity, storage, streams, and service state" />
+                <PanelTitle title="Node fleet" detail="Capacity, storage utilization, active streams, and collector role" />
+                <div class="table-toolbar">
+                    <div class="filter-pills" role="group" aria-label="Filter nodes">
+                        <button
+                            class=move || if status_filter.get() == "all" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_status_filter.set("all")
+                        >"All"</button>
+                        <button
+                            class=move || if status_filter.get() == "healthy" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_status_filter.set("healthy")
+                        >"Healthy"</button>
+                        <button
+                            class=move || if status_filter.get() == "attention" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_status_filter.set("attention")
+                        >"Attention"</button>
+                        <button
+                            class=move || if status_filter.get() == "collector" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_status_filter.set("collector")
+                        >"Collector"</button>
+                    </div>
+                    <input
+                        class="search-input"
+                        type="search"
+                        placeholder="Filter by node, region, or cloud…"
+                        prop:value=move || query.get()
+                        on:input=move |event| set_query.set(event_target_value(&event))
+                    />
+                </div>
                 <div class="table-shell">
                     <table>
                         <thead><tr><th>"Node"</th><th>"Role"</th><th>"Provider / region"</th><th>"State"</th><th>"Active streams"</th><th>"Storage"</th><th>"Egress capacity"</th></tr></thead>
                         <tbody>
                             <For
-                                each=move || edge.get().map(|status| {
-                                    let leader = verified_collector_node_id(
-                                        &status.orchestration.collector,
-                                        status.updated_unix_ms,
-                                    );
-                                    bounded_nodes(&status)
-                                        .into_iter()
-                                        .map(|node| {
-                                            let is_collector = leader.as_ref().is_some_and(|id| id == &node.node_id);
-                                            let state = node_health_label(&status, &node).to_owned();
-                                            (node, is_collector, state)
-                                        })
-                                        .collect::<Vec<_>>()
-                                }).unwrap_or_default()
-                                key=|(node, _, _)| node.node_id.clone()
+                                each=filtered_nodes
+                                key=|(node, _, _, _)| node.node_id.clone()
                                 let(entry)
                             >
                                 <NodeRow node=entry.0 is_collector=entry.1 state=entry.2 />
@@ -1533,19 +2028,15 @@ mod app {
     #[component]
     fn NodeRow(node: EdgeNode, is_collector: bool, state: String) -> impl IntoView {
         let node_id = nonempty_owned(node.node_id.clone(), "node");
+        let city = node_location_label(&node);
         let location = format!(
             "{} · {}",
-            nonempty_owned(node.provider.clone(), "provider pending"),
+            node_provider_label(&node),
             nonempty_owned(node.region.clone(), "region pending"),
         );
         let role = nonempty_owned(node.role.clone(), "role unreported");
-        let role = if is_collector {
-            format!("collector · {role}")
-        } else {
-            role
-        };
-        let storage = node
-            .storage_percent()
+        let storage_pct = node.storage_percent();
+        let storage_label = storage_pct
             .map(|value| {
                 format!(
                     "{value:.1}% · {} / {}",
@@ -1556,13 +2047,23 @@ mod app {
             .unwrap_or_else(|| "capacity pending".to_owned());
         view! {
             <tr>
-                <td class="strong-cell">{node_id}</td>
-                <td>{role}</td>
+                <td class="strong-cell link-node"><span>{node_id}</span><small>{city}</small></td>
+                <td>
+                    {is_collector.then(|| view! { <span class="lane-tag primary" style="margin-right:6px">"collector"</span> })}
+                    <span class="mono-cell">{role}</span>
+                </td>
                 <td>{location}</td>
                 <td><StatePill state /></td>
-                <td>{format!("{} · {} origin", node.active_streams, node.contributor_streams)}</td>
-                <td>{storage}</td>
-                <td>{format_bps(node.egress_capacity_bps)}</td>
+                <td class="mono-cell">{format!("{} · {} origin", node.active_streams, node.contributor_streams)}</td>
+                <td>
+                    <div class="storage-cell">
+                        <span class="mono-cell">{storage_label}</span>
+                        {storage_pct.map(|pct| view! {
+                            <div class="storage-bar"><i style=format!("width:{:.1}%", pct.clamp(2.0, 100.0))></i></div>
+                        })}
+                    </div>
+                </td>
+                <td class="mono-cell">{format_bps(node.egress_capacity_bps)}</td>
             </tr>
         }
     }
@@ -1640,20 +2141,20 @@ mod app {
                         <span>"Observed queue delay"</span><b>{move || contrib.get().filter(|status| status.mesh.relay_path_queue_delay_ms > 0.0).map(|status| format!("{:.2} ms", status.mesh.relay_path_queue_delay_ms)).unwrap_or_else(|| "pending".to_owned())}</b>
                     </div>
                 </article>
-                <RouteLaneCard role="Primary source" lane=move || effective_delivery(edge.get().as_ref()).primary />
-                <RouteLaneCard role="Warm secondary" lane=move || effective_delivery(edge.get().as_ref()).secondary />
+                <RouteLaneCard role="Primary source" lane_class="primary-lane" lane=move || effective_delivery(edge.get().as_ref()).primary />
+                <RouteLaneCard role="Warm secondary" lane_class="secondary-lane" lane=move || effective_delivery(edge.get().as_ref()).secondary />
             </div>
         }
     }
 
     #[component]
-    fn RouteLaneCard<L>(role: &'static str, lane: L) -> impl IntoView
+    fn RouteLaneCard<L>(role: &'static str, lane_class: &'static str, lane: L) -> impl IntoView
     where
         L: Fn() -> Option<RouteLane> + Clone + Send + Sync + 'static,
     {
         let lane = StoredValue::new(lane);
         view! {
-            <article class="data-panel route-lane-card">
+            <article class=format!("data-panel route-lane-card {lane_class}")>
                 <PanelTitle title=role detail="Assigned carrier path" />
                 <strong class="route-node">{move || lane.get_value()().as_ref().and_then(|lane| lane.node_id.clone().or(lane.target.clone())).unwrap_or_else(|| "assignment pending".to_owned())}</strong>
                 <div class="key-value-grid">
@@ -1843,53 +2344,44 @@ mod app {
         edge: ReadSignal<Option<MeshStatus>>,
     ) -> impl IntoView {
         view! {
-            <div>
-                <div class="raptor-grid">
-                    <Metric label="Objects emitted" value=move || contrib.get().map(|s| s.runtime.relay_session.objects_sent.to_string()).unwrap_or_else(|| "—".to_owned()) detail="canonical objects" />
-                    <Metric label="Source symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.source_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="primary lane" />
-                    <Metric label="Repair symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.repair_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="warm-secondary lane" />
-                    <Metric label="Repair overhead" value=move || contrib.get().and_then(|s| s.runtime.relay_session.repair_overhead_percent()).map(|value| format!("{value:.1}%")).unwrap_or_else(|| "—".to_owned()) detail="repair / all symbols" />
-                    <Metric label="Primary lane" value=move || contrib.get().map(|s| format!("{} · {} ok / {} failed", nonempty_owned(s.runtime.relay_session.primary_lane_state, "unknown"), s.runtime.relay_session.primary_lane_objects_succeeded, s.runtime.relay_session.primary_lane_objects_failed)).unwrap_or_else(|| "—".to_owned()) detail="current state · cumulative outcomes" />
-                    <Metric label="Warm lane" value=move || contrib.get().map(|s| format!("{} · {} ok / {} failed", nonempty_owned(s.runtime.relay_session.secondary_lane_state, "unknown"), s.runtime.relay_session.secondary_lane_objects_succeeded, s.runtime.relay_session.secondary_lane_objects_failed)).unwrap_or_else(|| "—".to_owned()) detail="current state · cumulative outcomes" />
-                    <Metric label="Surviving-lane delivery" value=move || contrib.get().map(|s| s.runtime.relay_session.surviving_lane_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="one parent completed" />
-                    <Metric label="All lanes failed" value=move || contrib.get().map(|s| s.runtime.relay_session.all_lanes_failed_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="availability failures" />
-                    <Metric label="Contributor total p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.total.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="object → emitted symbols" />
-                    <Metric label="RaptorQ encode p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.encode.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="canonical object protection" />
-                    <Metric label="Scheduler p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.schedule.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="source-first path assignment" />
-                    <Metric label="Primary source send p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.primary_source_send.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per source symbol" />
-                    <Metric label="Warm repair send p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.secondary_repair_send.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per repair symbol" />
-                    <Metric label="Emission deadlines" value=move || contrib.get().map(|s| format!("{} hit / {} miss", s.runtime.relay_session.deadline_hits.unwrap_or(0), s.runtime.relay_session.deadline_misses.unwrap_or(0))).unwrap_or_else(|| "pending".to_owned()) detail="complete symbol plan" />
-                    <Metric label="Decoded" value=move || edge.get().map(|s| s.relay_session.decoded_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="verified objects" />
-                    <Metric label="FEC-recovered objects" value=move || edge.get().map(|s| s.relay_session.fec_recovered_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="objects decoded with missing source symbols" />
-                    <Metric label="Recovered source symbols" value=move || edge.get().map(|s| s.relay_session.fec_recovered_source_symbols.to_string()).unwrap_or_else(|| "—".to_owned()) detail="exact source-symbol deficit reconstructed by RaptorQ" />
-                    <Metric label="Repair-assisted decodes" value=move || edge.get().map(|s| s.relay_session.repair_assisted_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="repair admitted before decode; does not imply source loss" />
-                    <Metric label="Warm source buffer" value=move || edge.get().map(|s| format!("{} datagrams / {}", s.relay_session.warm_source_buffered_datagrams, format_bytes(s.relay_session.warm_source_buffered_bytes))).unwrap_or_else(|| "—".to_owned()) detail="unexpired source datagrams retained for promotion" />
-                    <Metric label="Warm source replay" value=move || edge.get().map(|s| format!("{} datagrams / {}", s.relay_session.warm_source_replayed_datagrams, format_bytes(s.relay_session.warm_source_replayed_bytes))).unwrap_or_else(|| "—".to_owned()) detail="source state replayed immediately after promotion" />
-                    <Metric label="Warm replay removals" value=move || edge.get().map(|s| format!("{} retired / {} expired / {} evicted", s.relay_session.warm_source_retired_datagrams, s.relay_session.warm_source_expired_datagrams, s.relay_session.warm_source_evicted_datagrams)).unwrap_or_else(|| "—".to_owned()) detail="completed-window retirement, deadline expiry, and hard-bound eviction" />
-                    <Metric label="Relay processing p95" value=move || edge.get().and_then(|s| s.relay_session.processing_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per datagram receive path" />
-                    <Metric label="Relay processing p99" value=move || edge.get().and_then(|s| s.relay_session.processing_percentile_us(99)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per datagram receive path" />
-                    <Metric label="Publish → edge p95" value=move || edge.get().and_then(|s| s.relay_session.publication_to_available_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="verified cache availability" />
-                    <Metric label="Epoch activation max" value=move || edge.get().and_then(|status| status.publication.canonical_epoch_activation_delay_us).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="contributor incarnation → first object" />
-                    <Metric label="Latency clock error" value=move || edge.get().filter(|s| s.relay_session.publication_to_available_count > 0).map(|s| format!("±{}", format_duration_us(s.relay_session.publication_clock_error_max_us))).unwrap_or_else(|| "pending".to_owned()) detail="source timestamp bound" />
-                    <Metric label="Failover state" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| nonempty_owned(s.relay_session.failover_controller_state, "arming")).unwrap_or_else(|| "pending".to_owned()) detail="automatic warm-secondary control" />
-                    <Metric label="Primary source age" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| format_age_ms(s.relay_session.failover_primary_source_age_ms)).unwrap_or_else(|| "pending".to_owned()) detail="failure detector input" />
-                    <Metric label="Warm repair age" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| format_age_ms(s.relay_session.failover_secondary_repair_age_ms)).unwrap_or_else(|| "pending".to_owned()) detail="secondary readiness input" />
-                    <Metric label="Last detection" value=move || edge.get().filter(|s| s.relay_session.failover_promotions > 0).map(|s| format_duration_us(s.relay_session.failover_last_detection_us)).unwrap_or_else(|| "not exercised".to_owned()) detail="primary silence → promotion" />
-                    <Metric label="Promotion → source" value=move || edge.get().filter(|s| s.relay_session.failover_last_promotion_to_source_us > 0).map(|s| format_duration_us(s.relay_session.failover_last_promotion_to_source_us)).unwrap_or_else(|| "not exercised".to_owned()) detail="warm path activation" />
-                    <Metric label="Maximum failover gap" value=move || edge.get().filter(|s| s.relay_session.failover_max_media_gap_us > 0).map(|s| format_duration_us(s.relay_session.failover_max_media_gap_us)).unwrap_or_else(|| "not exercised".to_owned()) detail="verified cache completions" />
-                    <Metric label="Expired" value=move || edge.get().map(|s| s.relay_session.expired_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="bounded receive state" />
-                    <Metric label="Rejected" value=move || edge.get().map(|s| s.relay_session.datagrams_rejected.to_string()).unwrap_or_else(|| "—".to_owned()) detail="all receive drops" />
-                </div>
-                <div class="drop-strip">
-                    <span>{move || edge.get().map(|s| format!("{} auth", s.relay_session.authentication_drops)).unwrap_or_else(|| "— auth".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} conflicts", s.relay_session.conflict_drops)).unwrap_or_else(|| "— conflicts".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} deadline", s.relay_session.deadline_drops)).unwrap_or_else(|| "— deadline".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} duplicates", s.relay_session.duplicate_datagrams)).unwrap_or_else(|| "— duplicates".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} authenticated / {} controlled sessions", s.relay_session.authenticated_sessions, s.relay_session.controlled_sessions)).unwrap_or_else(|| "trust telemetry pending".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} active objects / {} buffered symbols", s.relay_session.active_objects, s.relay_session.buffered_datagrams)).unwrap_or_else(|| "receiver telemetry pending".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} promotions / {} make-before-break demotions", s.relay_session.failover_promotions, s.relay_session.failover_demotions)).unwrap_or_else(|| "failover telemetry pending".to_owned())}</span>
-                    <span>{move || edge.get().map(|s| format!("{} control errors / {} secondary-unavailable events", s.relay_session.failover_command_send_errors, s.relay_session.failover_secondary_unavailable_events)).unwrap_or_else(|| "failover health pending".to_owned())}</span>
-                </div>
+            <div class="raptor-groups">
+                <section class="data-panel">
+                    <PanelTitle title="RaptorQ erasure coding & emission" detail="Canonical symbol protection, lane outcomes, and stage p95" />
+                    <div class="raptor-grid-compact">
+                        <Metric label="Objects emitted" value=move || contrib.get().map(|s| s.runtime.relay_session.objects_sent.to_string()).unwrap_or_else(|| "—".to_owned()) detail="canonical objects" />
+                        <Metric label="Source symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.source_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="primary lane" />
+                        <Metric label="Repair symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.repair_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="warm-secondary lane" />
+                        <Metric label="Repair overhead" value=move || contrib.get().and_then(|s| s.runtime.relay_session.repair_overhead_percent()).map(|value| format!("{value:.1}%")).unwrap_or_else(|| "—".to_owned()) detail="repair / all symbols" />
+                        <Metric label="RaptorQ encode p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.encode.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="SIMD object protection" />
+                        <Metric label="Contributor total p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.total.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="object → emitted symbols" />
+                        <Metric label="Scheduler p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.schedule.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="source-first assignment" />
+                        <Metric label="Primary send p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.primary_source_send.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per source symbol" />
+                        <Metric label="Emission deadlines" value=move || contrib.get().map(|s| format!("{} hit / {} miss", s.runtime.relay_session.deadline_hits.unwrap_or(0), s.runtime.relay_session.deadline_misses.unwrap_or(0))).unwrap_or_else(|| "pending".to_owned()) detail="complete symbol plan" />
+                    </div>
+                </section>
+
+                <section class="data-panel">
+                    <PanelTitle title="Edge recovery, failover & warm replay" detail="Reconstructed source deficits, promotion readiness, and integrity" />
+                    <div class="raptor-grid-compact">
+                        <Metric label="Decoded objects" value=move || edge.get().map(|s| s.relay_session.decoded_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="verified completions" />
+                        <Metric label="FEC-recovered" value=move || edge.get().map(|s| format!("{} obj / {} sym", s.relay_session.fec_recovered_objects, s.relay_session.fec_recovered_source_symbols)).unwrap_or_else(|| "—".to_owned()) detail="reconstructed deficits" />
+                        <Metric label="Publish → edge p95" value=move || edge.get().and_then(|s| s.relay_session.publication_to_available_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="verified cache availability" />
+                        <Metric label="Relay processing p95" value=move || edge.get().and_then(|s| s.relay_session.processing_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per datagram receive path" />
+                        <Metric label="Failover state" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| nonempty_owned(s.relay_session.failover_controller_state, "arming")).unwrap_or_else(|| "pending".to_owned()) detail="automatic warm promotion" />
+                        <Metric label="Primary / warm age" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| format!("{} / {}", format_age_ms(s.relay_session.failover_primary_source_age_ms), format_age_ms(s.relay_session.failover_secondary_repair_age_ms))).unwrap_or_else(|| "pending".to_owned()) detail="detector readiness inputs" />
+                        <Metric label="Warm source buffer" value=move || edge.get().map(|s| format!("{} dg / {}", s.relay_session.warm_source_buffered_datagrams, format_bytes(s.relay_session.warm_source_buffered_bytes))).unwrap_or_else(|| "—".to_owned()) detail="retained for promotion" />
+                        <Metric label="Epoch activation max" value=move || edge.get().and_then(|status| status.publication.canonical_epoch_activation_delay_us).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="incarnation → first object" />
+                        <Metric label="Expired / rejected" value=move || edge.get().map(|s| format!("{} / {}", s.relay_session.expired_objects, s.relay_session.datagrams_rejected)).unwrap_or_else(|| "—".to_owned()) detail="bounded receive integrity" />
+                    </div>
+                    <div class="drop-strip">
+                        <span>{move || edge.get().map(|s| format!("{} auth", s.relay_session.authentication_drops)).unwrap_or_else(|| "— auth".to_owned())}</span>
+                        <span>{move || edge.get().map(|s| format!("{} conflicts", s.relay_session.conflict_drops)).unwrap_or_else(|| "— conflicts".to_owned())}</span>
+                        <span>{move || edge.get().map(|s| format!("{} deadline", s.relay_session.deadline_drops)).unwrap_or_else(|| "— deadline".to_owned())}</span>
+                        <span>{move || edge.get().map(|s| format!("{} duplicates", s.relay_session.duplicate_datagrams)).unwrap_or_else(|| "— duplicates".to_owned())}</span>
+                        <span>{move || edge.get().map(|s| format!("{} auth / {} ctrl sessions", s.relay_session.authenticated_sessions, s.relay_session.controlled_sessions)).unwrap_or_else(|| "trust pending".to_owned())}</span>
+                        <span>{move || edge.get().map(|s| format!("{} promotions / {} demotions", s.relay_session.failover_promotions, s.relay_session.failover_demotions)).unwrap_or_else(|| "failover pending".to_owned())}</span>
+                    </div>
+                </section>
             </div>
         }
     }
@@ -1952,16 +2444,43 @@ mod app {
                         <EdgeLatencyRows edge />
                     </div>
                     <div class="clock-strip">
-                        <span>"Source epoch"</span>
-                        <strong>{move || contrib.get().and_then(|s| s.mesh.media_object_source_epoch).map(|epoch| epoch.to_string()).unwrap_or_else(|| "pending".to_owned())}</strong>
-                        <span>"Media-object clock"</span>
-                        <strong>{move || contrib.get().map(|s| nonempty_owned(s.mesh.media_object_clock_id, "pending")).unwrap_or_else(|| "pending".to_owned())}</strong>
-                        <span>"Confidence"</span>
-                        <strong>{move || contrib.get().map(|s| nonempty_owned(s.mesh.media_object_clock_confidence, "pending")).unwrap_or_else(|| "pending".to_owned())}</strong>
-                        <span>"Estimated error"</span>
-                        <strong>{move || contrib.get().map(|s| format!("±{} ms", s.mesh.media_object_clock_estimated_error_ms)).unwrap_or_else(|| "pending".to_owned())}</strong>
+                        <div class="clock-item">
+                            <span>"Source epoch"</span>
+                            <strong>{move || contrib.get().and_then(|s| s.mesh.media_object_source_epoch).map(|epoch| epoch.to_string()).unwrap_or_else(|| "pending".to_owned())}</strong>
+                        </div>
+                        <div class="clock-item">
+                            <span>"Media-object clock"</span>
+                            <strong>{move || contrib.get().map(|s| nonempty_owned(s.mesh.media_object_clock_id, "pending")).unwrap_or_else(|| "pending".to_owned())}</strong>
+                        </div>
+                        <div class="clock-item">
+                            <span>"Confidence"</span>
+                            <strong>{move || contrib.get().map(|s| nonempty_owned(s.mesh.media_object_clock_confidence, "pending")).unwrap_or_else(|| "pending".to_owned())}</strong>
+                        </div>
+                        <div class="clock-item">
+                            <span>"Estimated error"</span>
+                            <strong>{move || contrib.get().map(|s| format!("±{} ms", s.mesh.media_object_clock_estimated_error_ms)).unwrap_or_else(|| "pending".to_owned())}</strong>
+                        </div>
                     </div>
                 </section>
+            </div>
+        }
+    }
+
+    #[component]
+    fn LatencyBar(
+        p50: Option<u64>,
+        p95: Option<u64>,
+        p99: Option<u64>,
+        scale_max_us: u64,
+    ) -> impl IntoView {
+        let w50 = latency_bar_percent(p50, scale_max_us);
+        let w95 = latency_bar_percent(p95, scale_max_us).max(w50);
+        let w99 = latency_bar_percent(p99, scale_max_us).max(w95);
+        view! {
+            <div class="latency-bar-track" aria-hidden="true">
+                <span class="latency-bar-p99" style=format!("width:{w99:.1}%")></span>
+                <span class="latency-bar-p95" style=format!("width:{w95:.1}%")></span>
+                <span class="latency-bar-p50" style=format!("width:{w50:.1}%")></span>
             </div>
         }
     }
@@ -1975,9 +2494,20 @@ mod app {
         view! {
             <article class="latency-row">
                 <p>{label}</p>
-                <div><span>"p50"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(50))}</strong></div>
-                <div><span>"p95"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(95))}</strong></div>
-                <div><span>"p99"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(99))}</strong></div>
+                {move || {
+                    let h = histogram.get_value()();
+                    view! {
+                        <LatencyBar
+                            p50=h.percentile_us(50)
+                            p95=h.percentile_us(95)
+                            p99=h.percentile_us(99)
+                            scale_max_us=10_000
+                        />
+                    }
+                }}
+                <div class="latency-pct p50"><span>"p50"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(50))}</strong></div>
+                <div class="latency-pct p95"><span>"p95"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(95))}</strong></div>
+                <div class="latency-pct p99"><span>"p99"</span><strong>{move || format_optional_duration(histogram.get_value()().percentile_us(99))}</strong></div>
             </article>
         }
     }
@@ -2022,9 +2552,10 @@ mod app {
         view! {
             <article class=class>
                 <p>{label}</p>
-                <div><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
-                <div><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
-                <div><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
+                <LatencyBar p50 p95 p99 scale_max_us=5_000 />
+                <div class="latency-pct p50"><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
+                <div class="latency-pct p95"><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
+                <div class="latency-pct p99"><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
             </article>
         }
     }
@@ -2064,9 +2595,10 @@ mod app {
         view! {
             <article class="latency-row">
                 <p>{label}</p>
-                <div><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
-                <div><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
-                <div><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
+                <LatencyBar p50 p95 p99 scale_max_us=250_000 />
+                <div class="latency-pct p50"><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
+                <div class="latency-pct p95"><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
+                <div class="latency-pct p99"><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
             </article>
         }
     }
@@ -2105,9 +2637,10 @@ mod app {
         view! {
             <article class=class>
                 <p>{label}</p>
-                <div><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
-                <div><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
-                <div><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
+                <LatencyBar p50 p95 p99 scale_max_us=25_000 />
+                <div class="latency-pct p50"><span>"p50"</span><strong>{format_optional_duration(p50)}</strong></div>
+                <div class="latency-pct p95"><span>"p95"</span><strong>{format_optional_duration(p95)}</strong></div>
+                <div class="latency-pct p99"><span>"p99"</span><strong>{format_optional_duration(p99)}</strong></div>
             </article>
         }
     }
@@ -2117,16 +2650,95 @@ mod app {
         contrib: ReadSignal<Option<ContribStatus>>,
         edge: ReadSignal<Option<MeshStatus>>,
     ) -> impl IntoView {
+        let (severity_filter, set_severity_filter) = signal("all");
+        let (source_filter, set_source_filter) = signal("all");
+        let (search_text, set_search_text) = signal(String::new());
+
+        let filter_event = move |event: &OperationalEvent| {
+            let sev = severity_filter.get();
+            let src = source_filter.get();
+            let needle = search_text.get().trim().to_ascii_lowercase();
+            let tone = state_tone(&event.level);
+            let sev_ok = match sev {
+                "error" => tone == "error",
+                "warn" => tone == "warn",
+                "info" => tone != "error" && tone != "warn",
+                _ => true,
+            };
+            let src_ok = match src {
+                "contributor" => matches!(event.source, EventSource::Contributor),
+                "delivery" => matches!(event.source, EventSource::Delivery),
+                _ => true,
+            };
+            let text_ok = needle.is_empty()
+                || event.code.to_ascii_lowercase().contains(&needle)
+                || event.message.to_ascii_lowercase().contains(&needle)
+                || event
+                    .context
+                    .as_deref()
+                    .is_some_and(|ctx| ctx.to_ascii_lowercase().contains(&needle));
+            sev_ok && src_ok && text_ok
+        };
+
         view! {
-            <div class="event-grid">
-                <section class="data-panel event-panel">
-                    <PanelTitle title="Active alerts" detail="Latest bounded health signals" />
-                    <EventList events=move || operational_alerts(contrib.get().as_ref(), edge.get().as_ref()) empty="No active service alerts." />
-                </section>
-                <section class="data-panel event-panel">
-                    <PanelTitle title="Recent activity" detail="Latest bounded delivery events" />
-                    <EventList events=move || operational_activity(contrib.get().as_ref(), edge.get().as_ref()) empty="Waiting for service activity." />
-                </section>
+            <div class="page-view">
+                <div class="table-toolbar">
+                    <div class="filter-pills" role="group" aria-label="Filter severity">
+                        <button
+                            class=move || if severity_filter.get() == "all" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_severity_filter.set("all")
+                        >"All levels"</button>
+                        <button
+                            class=move || if severity_filter.get() == "error" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_severity_filter.set("error")
+                        >"Errors"</button>
+                        <button
+                            class=move || if severity_filter.get() == "warn" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_severity_filter.set("warn")
+                        >"Warnings"</button>
+                        <button
+                            class=move || if severity_filter.get() == "info" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_severity_filter.set("info")
+                        >"Info"</button>
+                    </div>
+                    <div class="filter-pills" role="group" aria-label="Filter source">
+                        <button
+                            class=move || if source_filter.get() == "all" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_source_filter.set("all")
+                        >"All sources"</button>
+                        <button
+                            class=move || if source_filter.get() == "contributor" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_source_filter.set("contributor")
+                        >"Contributor"</button>
+                        <button
+                            class=move || if source_filter.get() == "delivery" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_source_filter.set("delivery")
+                        >"Delivery"</button>
+                    </div>
+                    <input
+                        class="search-input"
+                        type="search"
+                        placeholder="Search alerts and events…"
+                        prop:value=move || search_text.get()
+                        on:input=move |event| set_search_text.set(event_target_value(&event))
+                    />
+                </div>
+                <div class="event-grid">
+                    <section class="data-panel event-panel">
+                        <PanelTitle title="Active alerts" detail="Latest bounded health signals" />
+                        <EventList
+                            events=move || operational_alerts(contrib.get().as_ref(), edge.get().as_ref()).into_iter().filter(filter_event).collect()
+                            empty="No matching active alerts."
+                        />
+                    </section>
+                    <section class="data-panel event-panel">
+                        <PanelTitle title="Recent activity" detail="Unified election, ingest, and transport timeline" />
+                        <EventList
+                            events=move || operational_activity(contrib.get().as_ref(), edge.get().as_ref()).into_iter().filter(filter_event).collect()
+                            empty="No matching service activity."
+                        />
+                    </section>
+                </div>
             </div>
         }
     }
@@ -2401,27 +3013,66 @@ mod app {
         }
     }
 
-    fn sparkline_path(history: &[TrafficRates], metric: RateMetric) -> String {
+    fn sparkline_points(history: &[TrafficRates], metric: RateMetric) -> Vec<(f64, f64)> {
         let values = history
             .iter()
             .filter_map(|sample| metric.value(sample))
             .filter(|value| value.is_finite() && *value >= 0.0)
             .collect::<Vec<_>>();
         if values.len() < 2 {
-            return String::new();
+            return Vec::new();
         }
-        let maximum = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+        let min_val = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_val = values.iter().copied().fold(0.0_f64, f64::max);
+        let floor = (min_val * 0.86).max(0.0);
+        let ceiling = (max_val * 1.05).max(floor + 1.0);
+        let span = (ceiling - floor).max(1.0);
         let denominator = (values.len() - 1) as f64;
         values
             .iter()
             .enumerate()
             .map(|(index, value)| {
                 let x = index as f64 * 240.0 / denominator;
-                let y = 48.0 - (value / maximum * 44.0);
-                format!("{} {x:.2} {y:.2}", if index == 0 { "M" } else { "L" })
+                let norm = ((value - floor) / span).clamp(0.0, 1.0);
+                let y = 48.0 - (norm * 40.0);
+                (x, y)
             })
+            .collect()
+    }
+
+    fn sparkline_path(history: &[TrafficRates], metric: RateMetric) -> String {
+        let points = sparkline_points(history, metric);
+        if points.len() < 2 {
+            return String::new();
+        }
+        points
+            .iter()
+            .enumerate()
+            .map(|(index, (x, y))| format!("{} {x:.2} {y:.2}", if index == 0 { "M" } else { "L" }))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    fn sparkline_area_path(history: &[TrafficRates], metric: RateMetric) -> String {
+        let line = sparkline_path(history, metric);
+        if line.is_empty() {
+            return String::new();
+        }
+        format!("{line} L 240.00 54.00 L 0.00 54.00 Z")
+    }
+
+    fn sparkline_last_point(history: &[TrafficRates], metric: RateMetric) -> Option<(f64, f64)> {
+        sparkline_points(history, metric).into_iter().last()
+    }
+
+    fn latency_bar_percent(duration_us: Option<u64>, scale_max_us: u64) -> f64 {
+        let Some(us) = duration_us else {
+            return 0.0;
+        };
+        if scale_max_us == 0 {
+            return 0.0;
+        }
+        ((us as f64 / scale_max_us as f64) * 100.0).clamp(3.0, 100.0)
     }
 
     fn network_links(status: &MeshStatus) -> Vec<NetworkLink> {
@@ -2481,14 +3132,6 @@ mod app {
         format!("{shown} / {total}")
     }
 
-    fn format_map_link_scale(status: &MeshStatus) -> String {
-        format!(
-            "{} / {}",
-            network_links(status).len(),
-            status.topology_links.len()
-        )
-    }
-
     fn cloud_region_location(region: &str) -> Option<CloudRegionLocation> {
         let region = region.trim().to_ascii_lowercase();
         match region.as_str() {
@@ -2527,6 +3170,60 @@ mod app {
                 provider: "Azure",
                 latitude: 37.5665,
                 longitude: 126.9780,
+            }),
+            "eu-west" | "europe-west2" => Some(CloudRegionLocation {
+                label: "London",
+                provider: "Linode",
+                latitude: 51.5074,
+                longitude: -0.1278,
+            }),
+            "nl-ams" | "europe-west4" => Some(CloudRegionLocation {
+                label: "Amsterdam",
+                provider: "Linode",
+                latitude: 52.3676,
+                longitude: 4.9041,
+            }),
+            "eu-central" => Some(CloudRegionLocation {
+                label: "Frankfurt",
+                provider: "Linode",
+                latitude: 50.1109,
+                longitude: 8.6821,
+            }),
+            "us-east" => Some(CloudRegionLocation {
+                label: "New York",
+                provider: "Linode",
+                latitude: 40.7128,
+                longitude: -74.0060,
+            }),
+            "us-central" => Some(CloudRegionLocation {
+                label: "Dallas",
+                provider: "Linode",
+                latitude: 32.7767,
+                longitude: -96.7970,
+            }),
+            "br-gru" => Some(CloudRegionLocation {
+                label: "São Paulo",
+                provider: "Linode",
+                latitude: -23.5505,
+                longitude: -46.6333,
+            }),
+            "ap-northeast" | "japaneast" => Some(CloudRegionLocation {
+                label: "Tokyo",
+                provider: "Linode",
+                latitude: 35.6762,
+                longitude: 139.6503,
+            }),
+            "ap-south" => Some(CloudRegionLocation {
+                label: "Singapore",
+                provider: "Linode",
+                latitude: 1.3521,
+                longitude: 103.8198,
+            }),
+            "ap-southeast" | "australiaeast" => Some(CloudRegionLocation {
+                label: "Sydney",
+                provider: "Linode",
+                latitude: -33.8688,
+                longitude: 151.2093,
             }),
             _ => None,
         }
