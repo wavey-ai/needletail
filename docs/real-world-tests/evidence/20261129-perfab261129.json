@@ -1,0 +1,2266 @@
+{
+  "schema": "needletail.perf-ab-evidence.v1",
+  "run_id": "perfab261129",
+  "date": "2026-11-29",
+  "nodes_count": 23,
+  "regions": [
+    "London",
+    "New York (Newark)",
+    "Tokyo",
+    "Sydney"
+  ],
+  "total_linode_spend_usd": 3.24,
+  "baseline_stack": {
+    "av_mesh": "resilient-mesh@74d0c04",
+    "av_contrib": "resilient-mesh@8a6a8bc",
+    "playlists": "resilient-mesh@68f235b"
+  },
+  "patched_commits_on_main": {
+    "raptor_fec": "b6e2335",
+    "playlists": "53d8b87",
+    "web_services": "29220c0",
+    "av_mesh": "78af2a5",
+    "av_contrib": "175055f",
+    "needletail": "27e650c"
+  },
+  "node_telemetry_deltas": {
+    "lon_dist_a_rss_mb": {
+      "baseline": 1177,
+      "patched": 588
+    },
+    "lon_dist_b_rss_mb": {
+      "baseline": 1203,
+      "patched": 547
+    },
+    "lon_edge_1_dgram_ns": {
+      "baseline": 23267,
+      "patched": 7301
+    },
+    "tok_edge_1_dgram_ns": {
+      "baseline": 18555,
+      "patched": 8143
+    },
+    "lon_dist_a_relay_defer": {
+      "baseline": 359799,
+      "patched": 285891
+    },
+    "lon_dist_b_video_tee_lag_ms": {
+      "baseline": 56,
+      "patched": 27
+    },
+    "syd_edge_1_tee_lag_ms": {
+      "baseline": [
+        82,
+        157
+      ],
+      "patched": [
+        59,
+        108
+      ]
+    }
+  },
+  "throughput": {
+    "baseline_base_a2": {
+      "nt.throughput.2160p80": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 87206513.26352498,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.33336772,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403062476,
+            "video_mbps": 79.95,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 43.56,
+              "mean": 18.91,
+              "min": 11.6,
+              "p50": 18.52,
+              "p95": 24.15,
+              "p99": 33.79
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.000746361,
+            "audio_packets": 39844,
+            "audio_sequence_gaps": -3,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35000,
+              "max": 23.06,
+              "mean": 2.17,
+              "min": 1.6,
+              "p50": 1.85,
+              "p95": 3.53,
+              "p99": 6.52
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 27,
+            "datagram_loss": 0.2108427696116038,
+            "wire_bits_per_second": 101956363.93392697,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.311650572,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403474183,
+            "video_mbps": 80.07,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 41.98,
+              "mean": 18.52,
+              "min": 11.9,
+              "p50": 18.03,
+              "p95": 23.51,
+              "p99": 32.22
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 35,
+            "datagram_loss": 0.25214088212396985,
+            "wire_bits_per_second": 102027520.87328316,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.294289598,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 402913511,
+            "video_mbps": 79.99,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 77.31,
+              "mean": 52.24,
+              "min": 44.02,
+              "p50": 51.52,
+              "p95": 59.09,
+              "p99": 70.62
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.002389952,
+            "audio_packets": 39591,
+            "audio_sequence_gaps": -3,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 54.52,
+              "mean": 32.94,
+              "min": 32.03,
+              "p50": 32.4,
+              "p95": 35.52,
+              "p99": 38.36
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 972,
+            "received_parts": 972,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 36,
+            "datagram_loss": 0.24981800395841391,
+            "wire_bits_per_second": 102048922.34039986,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.287619024,
+            "video_frames": 972,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 407816944,
+            "video_mbps": 80.98,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 76.76,
+              "mean": 52.22,
+              "min": 43.82,
+              "p50": 51.54,
+              "p95": 59.05,
+              "p99": 70.35
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 971,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 29,
+            "datagram_loss": 0.007237808894819519,
+            "wire_bits_per_second": 93380641.12550972,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.30138456,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403872534,
+            "video_mbps": 80.17,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 170.15,
+              "mean": 145.16,
+              "min": 136.34,
+              "p50": 144.4,
+              "p95": 153.23,
+              "p99": 163.52
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001353935,
+            "audio_packets": 39871,
+            "audio_sequence_gaps": -1,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 144.35,
+              "mean": 125.43,
+              "min": 124.82,
+              "p50": 125.08,
+              "p95": 127,
+              "p99": 128.99
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 971,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 31,
+            "datagram_loss": 0.18229576194383681,
+            "wire_bits_per_second": 100667607.56715187,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.380646177,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403872534,
+            "video_mbps": 80.01,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 169.88,
+              "mean": 145.12,
+              "min": 135.99,
+              "p50": 144.41,
+              "p95": 152.48,
+              "p99": 163.87
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 966,
+            "received_parts": 966,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 11,
+            "datagram_loss": 0.2531247391307647,
+            "wire_bits_per_second": 102232795.65611173,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.352538991,
+            "video_frames": 966,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 405812007,
+            "video_mbps": 80.45,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 158.82,
+              "mean": 126.71,
+              "min": 118.56,
+              "p50": 125.68,
+              "p95": 135.77,
+              "p99": 146.7
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.003338059,
+            "audio_packets": 39763,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 34992,
+              "max": 130.85,
+              "mean": 107.51,
+              "min": 106.59,
+              "p50": 106.94,
+              "p95": 109.99,
+              "p99": 113.61
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 938,
+            "received_parts": 938,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 85642755.00037742,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.339695465,
+            "video_frames": 938,
+            "video_key_frames": 19,
+            "video_frames_incomplete": 0,
+            "video_bytes": 394163333,
+            "video_mbps": 78.17,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 157.67,
+              "mean": 127.73,
+              "min": 119.55,
+              "p50": 126.57,
+              "p95": 136.85,
+              "p99": 146.72
+            }
+          }
+        }
+      },
+      "nt.throughput.2160p160": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 173681798.4298618,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.891033033,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821268961,
+            "video_mbps": 160.67,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 62.83,
+              "mean": 31.45,
+              "min": 20.57,
+              "p50": 30.53,
+              "p95": 42.13,
+              "p99": 50.6
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.002202318,
+            "audio_packets": 39980,
+            "audio_sequence_gaps": -2,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 64.72,
+              "mean": 2.55,
+              "min": 1.6,
+              "p50": 1.9,
+              "p95": 4.57,
+              "p99": 9.2
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 5,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 173805780.57307452,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.51964081,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821268961,
+            "video_mbps": 162.15,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 62.86,
+              "mean": 29.45,
+              "min": 15.2,
+              "p50": 28.7,
+              "p95": 39.59,
+              "p99": 47.4
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 174232856.49443755,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.549022731,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 820156152,
+            "video_mbps": 161.81,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 117.49,
+              "mean": 70.46,
+              "min": 56.59,
+              "p50": 69.42,
+              "p95": 81.38,
+              "p99": 93.02
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001045245,
+            "audio_packets": 39976,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35003,
+              "max": 106.36,
+              "mean": 34.31,
+              "min": 32.01,
+              "p50": 33.16,
+              "p95": 38.97,
+              "p99": 51.66
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 174783325.93782735,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.513117881,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 820984602,
+            "video_mbps": 162.12,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 150.02,
+              "mean": 70.64,
+              "min": 56.58,
+              "p50": 69.29,
+              "p95": 81.42,
+              "p99": 99.46
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 173972569.15147504,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.637134857,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822234056,
+            "video_mbps": 161.87,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 212.62,
+              "mean": 163.96,
+              "min": 152.31,
+              "p50": 162.87,
+              "p95": 174.98,
+              "p99": 191.15
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001271391,
+            "audio_packets": 39976,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 181.22,
+              "mean": 126.09,
+              "min": 124.83,
+              "p50": 125.41,
+              "p95": 128.78,
+              "p99": 132.91
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 174122997.4903078,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.727729002,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821396186,
+            "video_mbps": 161.34,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 214,
+              "mean": 164.19,
+              "min": 153.02,
+              "p50": 163,
+              "p95": 175.36,
+              "p99": 188.3
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 173980394.37790567,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.628239904,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821391537,
+            "video_mbps": 161.74,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 192.79,
+              "mean": 146.01,
+              "min": 132.44,
+              "p50": 144.81,
+              "p95": 157.69,
+              "p99": 170.48
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001300111,
+            "audio_packets": 39977,
+            "audio_sequence_gaps": 0,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 34999,
+              "max": 177.94,
+              "mean": 108.97,
+              "min": 106.58,
+              "p50": 107.82,
+              "p95": 113.96,
+              "p99": 129.58
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 173993581.2645647,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.545318139,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822202062,
+            "video_mbps": 162.23,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 194.02,
+              "mean": 147.15,
+              "min": 133.42,
+              "p50": 146.03,
+              "p95": 159.12,
+              "p99": 170.85
+            }
+          }
+        }
+      },
+      "nt.throughput.2160p240": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 3,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 263200466.50841492,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 41.023824375,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245661805,
+            "video_mbps": 242.91,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 87.59,
+              "mean": 42.52,
+              "min": 25.05,
+              "p50": 41.66,
+              "p95": 53.74,
+              "p99": 70.46
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.00122726,
+            "audio_packets": 39965,
+            "audio_sequence_gaps": -3,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 62.62,
+              "mean": 3.58,
+              "min": 1.61,
+              "p50": 2.21,
+              "p95": 9.34,
+              "p99": 29.35
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 263417305.0481831,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.753823599,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245661805,
+            "video_mbps": 244.52,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 85.51,
+              "mean": 41.57,
+              "min": 23.92,
+              "p50": 41.11,
+              "p95": 53.66,
+              "p99": 60.41
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.30705664089410395,
+            "wire_bits_per_second": 288306836.92124456,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.814087324,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245175822,
+            "video_mbps": 244.07,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 142.91,
+              "mean": 88.67,
+              "min": 61.24,
+              "p50": 87.36,
+              "p95": 106.25,
+              "p99": 126.19
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001168503,
+            "audio_packets": 39960,
+            "audio_sequence_gaps": -3,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 1548.84,
+              "mean": 175.28,
+              "min": 32.06,
+              "p50": 35.52,
+              "p95": 1076.02,
+              "p99": 1379.53
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 1,
+            "datagram_loss": 0.30865869110222094,
+            "wire_bits_per_second": 288786577.5045838,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.625262881,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1243943286,
+            "video_mbps": 244.96,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 139.68,
+              "mean": 87.24,
+              "min": 60.69,
+              "p50": 86.35,
+              "p95": 99.9,
+              "p99": 121.9
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 0,
+            "datagram_loss": 0.2994499083392522,
+            "wire_bits_per_second": 288054701.78742695,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.801116979,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245706630,
+            "video_mbps": 244.25,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 237.81,
+              "mean": 182.04,
+              "min": 153.15,
+              "p50": 180.44,
+              "p95": 201.27,
+              "p99": 218.46
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.003529202,
+            "audio_packets": 39975,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35003,
+              "max": 249.83,
+              "mean": 129.05,
+              "min": 124.86,
+              "p50": 126.32,
+              "p95": 142.08,
+              "p99": 190.09
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0001262090585095487,
+            "wire_bits_per_second": 271967074.6325776,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 41.00123723,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1246987637,
+            "video_mbps": 243.31,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 240.01,
+              "mean": 181.79,
+              "min": 153.07,
+              "p50": 180.92,
+              "p95": 197.42,
+              "p99": 214.35
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 0,
+            "datagram_loss": 0.33031816618034937,
+            "wire_bits_per_second": 285879127.6246335,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.830682275,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245759218,
+            "video_mbps": 244.08,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 222.42,
+              "mean": 164.55,
+              "min": 137.29,
+              "p50": 163.06,
+              "p95": 183.19,
+              "p99": 202.63
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.00111977,
+            "audio_packets": 38821,
+            "audio_sequence_gaps": 0,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 34302,
+              "max": 3469.88,
+              "mean": 1211.63,
+              "min": 106.6,
+              "p50": 1352.46,
+              "p95": 3037.66,
+              "p99": 3381.53
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 0,
+            "datagram_loss": 0.33170343916170314,
+            "wire_bits_per_second": 285932375.1157319,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.880599729,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245759218,
+            "video_mbps": 243.78,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 216.66,
+              "mean": 164.27,
+              "min": 138.12,
+              "p50": 163.27,
+              "p95": 178.24,
+              "p99": 196.41
+            }
+          }
+        }
+      }
+    },
+    "patched_patched_b3": {
+      "nt.throughput.2160p80": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 9.046771810259039e-06,
+            "wire_bits_per_second": 87608692.11653575,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.349135979,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403062476,
+            "video_mbps": 79.91,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 45.22,
+              "mean": 20.84,
+              "min": 12.19,
+              "p50": 20.01,
+              "p95": 27.97,
+              "p99": 37.57
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001894048,
+            "audio_packets": 39750,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 15.01,
+              "mean": 2.15,
+              "min": 1.71,
+              "p50": 1.95,
+              "p95": 3.14,
+              "p99": 4.96
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 966,
+            "received_parts": 966,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 6.071055635153841e-06,
+            "wire_bits_per_second": 86500768.80832247,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.332603576,
+            "video_frames": 966,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 405758837,
+            "video_mbps": 80.48,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 44.24,
+              "mean": 20.07,
+              "min": 12.24,
+              "p50": 19.2,
+              "p95": 27.4,
+              "p99": 37.04
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 34,
+            "datagram_loss": 0.25306776187015223,
+            "wire_bits_per_second": 101731805.11324985,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.265439044,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403304766,
+            "video_mbps": 80.13,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 81.35,
+              "mean": 51.77,
+              "min": 43.83,
+              "p50": 51.37,
+              "p95": 56.59,
+              "p99": 68.82
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001017231,
+            "audio_packets": 39718,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 49.64,
+              "mean": 32.99,
+              "min": 32.13,
+              "p50": 32.5,
+              "p95": 35.36,
+              "p99": 37.86
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 33,
+            "datagram_loss": 0.22824469335004308,
+            "wire_bits_per_second": 100701393.21726584,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.255410378,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403304766,
+            "video_mbps": 80.15,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 80.26,
+              "mean": 51.66,
+              "min": 43.9,
+              "p50": 51.23,
+              "p95": 56.3,
+              "p99": 67.86
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 85651387.44710304,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.305585463,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403099595,
+            "video_mbps": 80.01,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 173.38,
+              "mean": 144.68,
+              "min": 136.57,
+              "p50": 144.27,
+              "p95": 149.65,
+              "p99": 161.33
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.002581616,
+            "audio_packets": 39843,
+            "audio_sequence_gaps": -2,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 138.41,
+              "mean": 125.5,
+              "min": 124.91,
+              "p50": 125.15,
+              "p95": 127.23,
+              "p99": 129.21
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 959,
+            "received_parts": 959,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 85651387.44710304,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.503215513,
+            "video_frames": 959,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 403099595,
+            "video_mbps": 79.62,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 172.49,
+              "mean": 144.45,
+              "min": 136.5,
+              "p50": 143.99,
+              "p95": 149.5,
+              "p99": 163.26
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 966,
+            "received_parts": 962,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 86562852.09069589,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.436683453,
+            "video_frames": 962,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 404207701,
+            "video_mbps": 79.97,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 154.71,
+              "mean": 125.32,
+              "min": 117.68,
+              "p50": 124.78,
+              "p95": 130.1,
+              "p99": 144.18
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001592765,
+            "audio_packets": 39881,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 123.8,
+              "mean": 107.33,
+              "min": 106.44,
+              "p50": 106.81,
+              "p95": 109.81,
+              "p99": 112.37
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 966,
+            "received_parts": 962,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 86645339.28886744,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.305192069,
+            "video_frames": 962,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 404207701,
+            "video_mbps": 80.23,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 183.18,
+              "mean": 126.76,
+              "min": 118.87,
+              "p50": 126.08,
+              "p95": 132.08,
+              "p99": 145.45
+            }
+          }
+        }
+      },
+      "nt.throughput.2160p160": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 23,
+            "datagram_loss": 5.713046841124562e-05,
+            "wire_bits_per_second": 179803360.64703506,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.605232231,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822048285,
+            "video_mbps": 161.96,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 60.41,
+              "mean": 30.73,
+              "min": 17.97,
+              "p50": 30.12,
+              "p95": 39.72,
+              "p99": 51.11
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001338586,
+            "audio_packets": 39986,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 52.18,
+              "mean": 2.89,
+              "min": 1.7,
+              "p50": 2.05,
+              "p95": 6.03,
+              "p99": 13.21
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 18,
+            "datagram_loss": 1.7640754847899943e-05,
+            "wire_bits_per_second": 179726165.60747254,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.537386424,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822122953,
+            "video_mbps": 162.24,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 73.77,
+              "mean": 30.9,
+              "min": 18.64,
+              "p50": 30.48,
+              "p95": 39.95,
+              "p99": 47.89
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 8,
+            "datagram_loss": 0.29179561429608336,
+            "wire_bits_per_second": 195794234.12185752,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.528933906,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821026704,
+            "video_mbps": 162.06,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 117.94,
+              "mean": 71.56,
+              "min": 56.06,
+              "p50": 70.34,
+              "p95": 84.75,
+              "p99": 98.51
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.000784208,
+            "audio_packets": 39963,
+            "audio_sequence_gaps": -2,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35000,
+              "max": 87.76,
+              "mean": 34.75,
+              "min": 32.15,
+              "p50": 33.56,
+              "p95": 40.1,
+              "p99": 56.64
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 174072309.78073165,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.488000624,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821855154,
+            "video_mbps": 162.39,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 116.83,
+              "mean": 71.19,
+              "min": 55.81,
+              "p50": 70.1,
+              "p95": 84.08,
+              "p99": 96.23
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 0.0,
+            "wire_bits_per_second": 174038174.24531168,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.596414377,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822234056,
+            "video_mbps": 162.03,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 212.38,
+              "mean": 164.71,
+              "min": 149.09,
+              "p50": 163.44,
+              "p95": 178.64,
+              "p99": 193.17
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.002120625,
+            "audio_packets": 39980,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 186.23,
+              "mean": 126.23,
+              "min": 124.92,
+              "p50": 125.52,
+              "p95": 128.91,
+              "p99": 134.86
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 2.2047410752081275e-05,
+            "wire_bits_per_second": 180113283.4571887,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.627602769,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822234056,
+            "video_mbps": 161.91,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 214.84,
+              "mean": 164.63,
+              "min": 148.77,
+              "p50": 163.28,
+              "p95": 178.49,
+              "p99": 192.16
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 3.080411953758616e-05,
+            "wire_bits_per_second": 179761583.9232299,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.578400514,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 822202062,
+            "video_mbps": 162.1,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 188.32,
+              "mean": 146.37,
+              "min": 127.52,
+              "p50": 145.28,
+              "p95": 159.39,
+              "p99": 172.26
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001696769,
+            "audio_packets": 39976,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35001,
+              "max": 201.99,
+              "mean": 109.44,
+              "min": 106.44,
+              "p50": 107.8,
+              "p95": 115.84,
+              "p99": 141.75
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 1,
+            "datagram_loss": 2.6403414841652855e-05,
+            "wire_bits_per_second": 179939088.51680353,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.575785744,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 821391537,
+            "video_mbps": 161.95,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 190.97,
+              "mean": 147.7,
+              "min": 129.1,
+              "p50": 146.5,
+              "p95": 160.84,
+              "p99": 172.87
+            }
+          }
+        }
+      },
+      "nt.throughput.2160p240": {
+        "lon-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 51,
+            "datagram_loss": 4.6682616560658226e-05,
+            "wire_bits_per_second": 271555964.78183323,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.770112187,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245661805,
+            "video_mbps": 244.43,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 128.56,
+              "mean": 52.07,
+              "min": 30.8,
+              "p50": 50.84,
+              "p95": 67.47,
+              "p99": 84.69
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001708453,
+            "audio_packets": 39952,
+            "audio_sequence_gaps": 0,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 49.07,
+              "mean": 2.65,
+              "min": 1.71,
+              "p50": 2.17,
+              "p95": 4.23,
+              "p99": 8.71
+            }
+          }
+        },
+        "lon-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 45,
+            "datagram_loss": 4.6632411274551236e-05,
+            "wire_bits_per_second": 271669537.2627915,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.675426996,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1246951807,
+            "video_mbps": 245.25,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 128.38,
+              "mean": 50.91,
+              "min": 27.95,
+              "p50": 50.03,
+              "p95": 65.61,
+              "p99": 82.81
+            }
+          }
+        },
+        "new-nano": {
+          "uc": {
+            "expected_parts": 962,
+            "received_parts": 962,
+            "missing_parts": 0,
+            "lost_objects": 1,
+            "recovered_parts": 4,
+            "datagram_loss": 0.31977681693902205,
+            "wire_bits_per_second": 290215408.3706509,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.687587213,
+            "video_frames": 962,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1247776620,
+            "video_mbps": 245.34,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 173.46,
+              "mean": 88.11,
+              "min": 66.19,
+              "p50": 86.45,
+              "p95": 107.8,
+              "p99": 128.86
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.002084038,
+            "audio_packets": 39966,
+            "audio_sequence_gaps": -1,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 5446.3,
+              "mean": 1895.61,
+              "min": 32.18,
+              "p50": 1744.14,
+              "p95": 5022.19,
+              "p99": 5330.79
+            }
+          }
+        },
+        "new-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 5,
+            "datagram_loss": 0.3185920271307827,
+            "wire_bits_per_second": 289907193.9125977,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.657078688,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245288494,
+            "video_mbps": 245.03,
+            "video_latency_ms": {
+              "count": 841,
+              "max": 168.81,
+              "mean": 86.52,
+              "min": 65.34,
+              "p50": 85.16,
+              "p95": 102.6,
+              "p99": 119.25
+            }
+          }
+        },
+        "syd-nano": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 8.552881592157784e-05,
+            "wire_bits_per_second": 271599615.4205913,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.760666743,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245706630,
+            "video_mbps": 244.49,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 283.5,
+              "mean": 181.25,
+              "min": 155.47,
+              "p50": 179.92,
+              "p95": 197.76,
+              "p99": 213.41
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001320265,
+            "audio_packets": 39963,
+            "audio_sequence_gaps": -4,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 35002,
+              "max": 1622.59,
+              "mean": 176.74,
+              "min": 124.91,
+              "p50": 126.57,
+              "p95": 446.21,
+              "p99": 1381.79
+            }
+          }
+        },
+        "syd-view": {
+          "uc": {
+            "expected_parts": 960,
+            "received_parts": 960,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 0,
+            "datagram_loss": 6.129668764375532e-05,
+            "wire_bits_per_second": 272092632.5697681,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.893888414,
+            "video_frames": 960,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1245706630,
+            "video_mbps": 243.7,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 268.03,
+              "mean": 181.34,
+              "min": 155.19,
+              "p50": 179.93,
+              "p95": 198.35,
+              "p99": 216.92
+            }
+          }
+        },
+        "tok-nano": {
+          "uc": {
+            "expected_parts": 958,
+            "received_parts": 958,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 6,
+            "datagram_loss": 0.33239945676961635,
+            "wire_bits_per_second": 287337963.540585,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.697206795,
+            "video_frames": 958,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1243270377,
+            "video_mbps": 244.39,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 246.11,
+              "mean": 163.58,
+              "min": 137.37,
+              "p50": 161.55,
+              "p95": 184.19,
+              "p99": 199.68
+            }
+          },
+          "pcm": {
+            "duration_seconds": 40.001014792,
+            "audio_packets": 36063,
+            "audio_sequence_gaps": 5,
+            "audio_duplicates": 0,
+            "audio_latency_ms": {
+              "count": 31134,
+              "max": 4996.23,
+              "mean": 1389.23,
+              "min": 106.45,
+              "p50": 217.76,
+              "p95": 4468.62,
+              "p99": 4871.34
+            }
+          }
+        },
+        "tok-view": {
+          "uc": {
+            "expected_parts": 961,
+            "received_parts": 961,
+            "missing_parts": 0,
+            "lost_objects": 0,
+            "recovered_parts": 6,
+            "datagram_loss": 0.331167721305056,
+            "wire_bits_per_second": 287159931.25449055,
+            "decode_errors": 0
+          },
+          "video": {
+            "duration_seconds": 40.658012517,
+            "video_frames": 961,
+            "video_key_frames": 20,
+            "video_frames_incomplete": 0,
+            "video_bytes": 1247035641,
+            "video_mbps": 245.37,
+            "video_latency_ms": {
+              "count": 840,
+              "max": 247.8,
+              "mean": 163.93,
+              "min": 139.79,
+              "p50": 162.67,
+              "p95": 179.83,
+              "p99": 195.28
+            }
+          }
+        }
+      }
+    }
+  },
+  "crowd_lon_opus48": {
+    "baseline_base_a_crowd": {
+      "label": "base-a-crowd-lon",
+      "stream_id": 3001,
+      "peak_target": 360,
+      "peak_listeners": 360,
+      "peak_subscribed": 307,
+      "listeners_without_parts": 53,
+      "total": {
+        "listeners_started": 360,
+        "start_errors": 0,
+        "parts": 15407959,
+        "missing": 1996190,
+        "missing_pct": 11.469197678432469,
+        "gaps": 643,
+        "late": 490,
+        "duplicates": 6399207,
+        "recovered": 1088160,
+        "nack_parts": 1353213,
+        "nack_datagrams": 289453,
+        "abandoned": 1109761,
+        "datagrams": 23644721,
+        "bytes_in": 2213096191,
+        "mbit_s_in": 190.53744863723014,
+        "moves": 63,
+        "decode_errors": 107,
+        "socket_drops": 1799645,
+        "truncated": 0,
+        "resets": 0,
+        "refused": {
+          "stale_generation": 0,
+          "before_start": 108,
+          "duplicate": 6399207
+        },
+        "generation_returns": 0,
+        "refusing_legs": 0,
+        "stalled_legs": 0,
+        "jumps": 0,
+        "jump_parts": 0,
+        "listeners_with_parts": 307,
+        "compact_fallbacks": 103,
+        "short_header_dropped": 0,
+        "latency_ms": {
+          "count": 15407803,
+          "p50": 73.215,
+          "p95": 264.191,
+          "p99": 3129.343,
+          "p999": 3227.647,
+          "max": 3564.837,
+          "mean": 180.247
+        },
+        "ttfp_ms": {
+          "count": 307,
+          "p50": 92.671,
+          "p95": 7372.799,
+          "p99": 10420.223,
+          "p999": 13041.663,
+          "max": 13048.767,
+          "mean": 1607.224
+        },
+        "ttok_ms": {
+          "count": 307,
+          "p50": 177.151,
+          "p95": 7372.799,
+          "p99": 10420.223,
+          "p999": 13041.663,
+          "max": 13048.603,
+          "mean": 1753.076
+        },
+        "recv_lag_ms": {
+          "count": 23644721,
+          "p50": 17.535,
+          "p95": 708.607,
+          "p99": 978.943,
+          "p999": 1269.759,
+          "max": 1766.805,
+          "mean": 138.807
+        },
+        "moves_out": 63,
+        "moves_by_reason": {
+          "edge-busy": 55,
+          "no-answer": 8
+        },
+        "moves_in_by_reason": {
+          "edge-busy": 55,
+          "no-answer": 8
+        },
+        "time_to_move_ms": {
+          "count": 8,
+          "p50": 700.415,
+          "p95": 813.253,
+          "p99": 813.253,
+          "p999": 813.253,
+          "max": 813.253,
+          "mean": 718.927
+        },
+        "move_lost": 1063039,
+        "missing_moved": 274336,
+        "left_lost": 1063039,
+        "never_resumed": 288,
+        "assignments": 3960,
+        "assignment_errors": 574,
+        "assignment_ms": {
+          "count": 3960,
+          "p50": 85.503,
+          "p95": 880.639,
+          "p99": 1122.303,
+          "p999": 1712.127,
+          "max": 1794.2,
+          "mean": 222.197
+        },
+        "fallbacks": 124,
+        "part_gap_ms": {
+          "count": 15407652,
+          "p50": 0.931,
+          "p95": 2.703,
+          "p99": 5.407,
+          "p999": 11.327,
+          "max": 1061.105,
+          "mean": 1.139
+        },
+        "longest_silence_ms": 1061.105,
+        "interruptions": 11542,
+        "listeners_with_missing": 306,
+        "listeners_interrupted": 307,
+        "leg_replacements": {
+          "by_reason": {
+            "edge-busy": 55,
+            "no-answer": 8
+          },
+          "by_kind": {
+            "interrupt": 63
+          }
+        },
+        "handover_ms": {
+          "count": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "p999": null,
+          "max": null,
+          "mean": null
+        },
+        "exposure_ms": {
+          "count": 8,
+          "p50": 700.415,
+          "p95": 813.253,
+          "p99": 813.253,
+          "p999": 813.253,
+          "max": 813.253,
+          "mean": 718.927
+        },
+        "single_path_ms": {
+          "count": 378,
+          "p50": 14.015,
+          "p95": 57409.535,
+          "p99": 57882.132,
+          "p999": 57882.132,
+          "max": 57882.132,
+          "mean": 6588.825
+        },
+        "hedges": 0,
+        "hedges_released": 0,
+        "listener_seconds": 18912.661488,
+        "leg_seconds": 27031.496121,
+        "datagrams_per_leg_s": 874.7100380297148,
+        "wire_bytes_per_leg_s": 81871.02116337203,
+        "joins": 360,
+        "rejoins": 0,
+        "leaves": 0,
+        "join_first_audio_ms": {
+          "count": 307,
+          "p50": 92.671,
+          "p95": 7372.799,
+          "p99": 10420.223,
+          "p999": 13041.663,
+          "max": 13048.767,
+          "mean": 1607.224
+        },
+        "rejoin_first_audio_ms": {
+          "count": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "p999": null,
+          "max": null,
+          "mean": null
+        },
+        "datagrams_per_listener_s": 1250.2059012160964,
+        "wire_bytes_per_listener_s": 117016.64477018212
+      },
+      "load_host": {
+        "first_saturated": {
+          "t": 26.0,
+          "listeners": 120,
+          "why": [
+            "host-cpu"
+          ]
+        },
+        "process_cpu_cores_p50": 3.535,
+        "process_cpu_cores_max": 4.023,
+        "cpu_cores_per_1000_listeners": 11.174999999999999,
+        "host_cpu_busy_max": 1.0,
+        "core_busy_max": 1.0,
+        "nic_rx_drops": 0,
+        "worker_busy_max": 2.251251775,
+        "udp_rcvbuf_errors": 1812134,
+        "udp_in_errors": 1812134,
+        "rss_mb_max": 235.44140625,
+        "open_file_limit": 524288
+      },
+      "load_host_saturated": true
+    },
+    "patched_patched_b3_crowd": {
+      "label": "patched-b3-crowd-lon",
+      "stream_id": 3001,
+      "peak_target": 360,
+      "peak_listeners": 360,
+      "peak_subscribed": 323,
+      "listeners_without_parts": 33,
+      "total": {
+        "listeners_started": 360,
+        "start_errors": 0,
+        "parts": 15994658,
+        "missing": 1889707,
+        "missing_pct": 10.566251583436147,
+        "gaps": 0,
+        "late": 2914,
+        "duplicates": 6328659,
+        "recovered": 1107854,
+        "nack_parts": 1615877,
+        "nack_datagrams": 407550,
+        "abandoned": 1104389,
+        "datagrams": 24491971,
+        "bytes_in": 2298093203,
+        "mbit_s_in": 194.18525124241484,
+        "moves": 91,
+        "decode_errors": 246,
+        "socket_drops": 2066132,
+        "truncated": 0,
+        "resets": 17,
+        "refused": {
+          "stale_generation": 0,
+          "before_start": 20,
+          "duplicate": 6328659
+        },
+        "generation_returns": 0,
+        "refusing_legs": 0,
+        "stalled_legs": 0,
+        "jumps": 9,
+        "jump_parts": 59660,
+        "listeners_with_parts": 327,
+        "compact_fallbacks": 150,
+        "short_header_dropped": 0,
+        "latency_ms": {
+          "count": 15994593,
+          "p50": 76.287,
+          "p95": 317.439,
+          "p99": 3129.343,
+          "p999": 3227.647,
+          "max": 7452.166,
+          "mean": 206.535
+        },
+        "ttfp_ms": {
+          "count": 327,
+          "p50": 156.671,
+          "p95": 6455.295,
+          "p99": 11075.583,
+          "p999": 12068.906,
+          "max": 12068.906,
+          "mean": 1821.836
+        },
+        "ttok_ms": {
+          "count": 327,
+          "p50": 156.671,
+          "p95": 6455.295,
+          "p99": 11075.583,
+          "p999": 12068.815,
+          "max": 12068.815,
+          "mean": 1832.397
+        },
+        "recv_lag_ms": {
+          "count": 24491971,
+          "p50": 11.583,
+          "p95": 700.415,
+          "p99": 1155.071,
+          "p999": 1613.823,
+          "max": 2185.868,
+          "mean": 119.656
+        },
+        "moves_out": 91,
+        "moves_by_reason": {
+          "edge-busy": 83,
+          "no-answer": 5,
+          "silence": 1,
+          "unanswered": 2
+        },
+        "moves_in_by_reason": {
+          "edge-busy": 83,
+          "no-answer": 5,
+          "silence": 1,
+          "unanswered": 2
+        },
+        "time_to_move_ms": {
+          "count": 3,
+          "p50": 1028.095,
+          "p95": 3620.863,
+          "p99": 3620.863,
+          "p999": 3620.863,
+          "max": 3628.156,
+          "mean": 1832.78
+        },
+        "move_lost": 939586,
+        "missing_moved": 365443,
+        "left_lost": 939586,
+        "never_resumed": 315,
+        "assignments": 4360,
+        "assignment_errors": 436,
+        "assignment_ms": {
+          "count": 4360,
+          "p50": 72.191,
+          "p95": 733.183,
+          "p99": 970.751,
+          "p999": 1646.591,
+          "max": 2245.615,
+          "mean": 177.163
+        },
+        "fallbacks": 135,
+        "part_gap_ms": {
+          "count": 15994331,
+          "p50": 0.915,
+          "p95": 2.735,
+          "p99": 5.471,
+          "p999": 10.943,
+          "max": 4460.612,
+          "mean": 1.142
+        },
+        "longest_silence_ms": 4460.612,
+        "interruptions": 9539,
+        "listeners_with_missing": 327,
+        "listeners_interrupted": 327,
+        "leg_replacements": {
+          "by_reason": {
+            "edge-busy": 83,
+            "no-answer": 5,
+            "silence": 1,
+            "unanswered": 2
+          },
+          "by_kind": {
+            "hedge": 2,
+            "interrupt": 88,
+            "replace": 1
+          }
+        },
+        "handover_ms": {
+          "count": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "p999": null,
+          "max": null,
+          "mean": null
+        },
+        "exposure_ms": {
+          "count": 4,
+          "p50": 1028.095,
+          "p95": 3717.58,
+          "p99": 3717.58,
+          "p999": 3717.58,
+          "max": 3717.58,
+          "mean": 2303.98
+        },
+        "single_path_ms": {
+          "count": 237,
+          "p50": 5.727,
+          "p95": 60555.263,
+          "p99": 60555.263,
+          "p999": 61994.516,
+          "max": 61994.516,
+          "mean": 11989.886
+        },
+        "hedges": 2,
+        "hedges_released": 0,
+        "listener_seconds": 19562.09963,
+        "leg_seconds": 26783.934288,
+        "datagrams_per_leg_s": 914.4276840229978,
+        "wire_bytes_per_leg_s": 85801.18134584934,
+        "joins": 360,
+        "rejoins": 0,
+        "leaves": 0,
+        "join_first_audio_ms": {
+          "count": 327,
+          "p50": 156.671,
+          "p95": 6455.295,
+          "p99": 11075.583,
+          "p999": 12068.906,
+          "max": 12068.906,
+          "mean": 1821.836
+        },
+        "rejoin_first_audio_ms": {
+          "count": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "p999": null,
+          "max": null,
+          "mean": null
+        },
+        "datagrams_per_listener_s": 1252.0113619317049,
+        "wire_bytes_per_listener_s": 117476.81723671909
+      },
+      "load_host": {
+        "first_saturated": {
+          "t": 21.0,
+          "listeners": 120,
+          "why": [
+            "receive-lag"
+          ]
+        },
+        "process_cpu_cores_p50": 3.567,
+        "process_cpu_cores_max": 3.909,
+        "cpu_cores_per_1000_listeners": 10.858333333333333,
+        "host_cpu_busy_max": 1.0,
+        "core_busy_max": 1.0,
+        "nic_rx_drops": 0,
+        "worker_busy_max": 3.397380755,
+        "udp_rcvbuf_errors": 2098155,
+        "udp_in_errors": 2098155,
+        "rss_mb_max": 255.09375,
+        "open_file_limit": 524288
+      },
+      "load_host_saturated": true
+    }
+  }
+}
