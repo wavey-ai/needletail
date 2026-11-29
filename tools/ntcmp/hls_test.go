@@ -188,7 +188,7 @@ func runChase(t *testing.T, edge *fakeEdge, url string, window int, http3 bool, 
 	}
 	rec.SetAudio(&AudioIndex{Name: "test", Kind: "numbered", FrameSamples: 240, Units: loopSecs * sampleRate / 240})
 	probe, err := newHLSProbe(hlsOptions{URL: url + "/live/4001/stream.m3u8", Mode: "chase", Insecure: true,
-		Timeout: 1500 * time.Millisecond, Window: window, HTTP3: http3}, rec)
+		AudioParts: true, Timeout: 1500 * time.Millisecond, Window: window, HTTP3: http3}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,5 +381,26 @@ func TestWindowFlagIsBounded(t *testing.T) {
 	}
 	if err := cmdHLS([]string{"--url", "https://127.0.0.1:1/x.m3u8", "--window", "0"}); err == nil {
 		t.Fatal("a window of 0 was accepted")
+	}
+}
+
+func TestFetchedMapIsBoundedOverSoak(t *testing.T) {
+	probe := &hlsProbe{fetched: map[string]bool{}}
+	total := maxFetchedEntries * 3
+	for i := 0; i < total; i++ {
+		key := fmt.Sprintf("https://edge.example/part%d.m4s", i)
+		if !probe.markFetchedLocked(key) {
+			t.Fatalf("new key %d reported already fetched", i)
+		}
+		if probe.markFetchedLocked(key) {
+			t.Fatalf("duplicate key %d was not deduplicated", i)
+		}
+		if len(probe.fetched) >= maxFetchedEntries*2 {
+			t.Fatalf("fetched map exceeded bound: %d", len(probe.fetched))
+		}
+	}
+	newest := fmt.Sprintf("https://edge.example/part%d.m4s", total-1)
+	if !probe.fetched[newest] {
+		t.Fatalf("newest key %q was evicted", newest)
 	}
 }

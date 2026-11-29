@@ -217,18 +217,49 @@ func parsePlaylist(body string) *hlsPlaylist {
 	return p
 }
 
+const maxFetchedEntries = 4096
+
+var readBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256<<10)
+		return &buf
+	},
+}
+
 type hlsProbe struct {
-	options hlsOptions
-	client  *http.Client   // playlists, and the parts of a small window
-	clients []*http.Client // one for each connection that carries parts
-	highest int64          // newest part number received (chase window)
-	rec     *Recorder
-	mu      sync.Mutex
-	fetched map[string]bool
-	wait    sync.WaitGroup
-	saveLog *os.File
-	counts  map[string]int64
-	proto   string
+	options      hlsOptions
+	client       *http.Client   // playlists, and the parts of a small window
+	clients      []*http.Client // one for each connection that carries parts
+	highest      int64          // newest part number received (chase window)
+	rec          *Recorder
+	mu           sync.Mutex
+	fetched      map[string]bool
+	fetchedOrder []string
+	wait         sync.WaitGroup
+	saveLog      *os.File
+	counts       map[string]int64
+	proto        string
+}
+
+func (h *hlsProbe) markFetchedLocked(target string) bool {
+	if h.fetched[target] {
+		return false
+	}
+	h.fetched[target] = true
+	h.fetchedOrder = append(h.fetchedOrder, target)
+	if len(h.fetchedOrder) >= maxFetchedEntries*2 {
+		evict := len(h.fetchedOrder) - maxFetchedEntries
+		for i := 0; i < evict; i++ {
+			delete(h.fetched, h.fetchedOrder[i])
+			h.fetchedOrder[i] = ""
+		}
+		copy(h.fetchedOrder, h.fetchedOrder[evict:])
+		for i := maxFetchedEntries; i < len(h.fetchedOrder); i++ {
+			h.fetchedOrder[i] = ""
+		}
+		h.fetchedOrder = h.fetchedOrder[:maxFetchedEntries]
+	}
+	return true
 }
 
 func newHLSProbe(options hlsOptions, rec *Recorder) (*hlsProbe, error) {
@@ -305,7 +336,9 @@ func (h *hlsProbe) getTimed(ctx context.Context, client *http.Client, target str
 	h.mu.Unlock()
 	var body []byte
 	first := int64(0)
-	buffer := make([]byte, 256<<10)
+	bufPtr := readBufPool.Get().(*[]byte)
+	defer readBufPool.Put(bufPtr)
+	buffer := *bufPtr
 	for {
 		n, err := response.Body.Read(buffer)
 		if n > 0 {
@@ -473,11 +506,10 @@ func scanNALs(data []byte, frame func(fp uint64, key bool, size int)) {
 
 func (h *hlsProbe) fetchUnit(ctx context.Context, target string) {
 	h.mu.Lock()
-	if h.fetched[target] {
+	if !h.markFetchedLocked(target) {
 		h.mu.Unlock()
 		return
 	}
-	h.fetched[target] = true
 	h.mu.Unlock()
 	h.wait.Add(1)
 	go func() {
@@ -656,7 +688,7 @@ func (h *hlsProbe) lowLatency(ctx context.Context, playlistURL string, playlist 
 			}
 			h.mu.Lock()
 			for _, part := range playlist.Parts[:begin] {
-				h.fetched[resolve(playlistURL, part.URI)] = true
+				h.markFetchedLocked(resolve(playlistURL, part.URI))
 			}
 			h.mu.Unlock()
 			started = len(playlist.Parts) > 0
@@ -700,7 +732,7 @@ func (h *hlsProbe) segments(ctx context.Context, playlistURL string, playlist *h
 			}
 			h.mu.Lock()
 			for _, segment := range playlist.Segments[:begin] {
-				h.fetched[resolve(playlistURL, segment.URI)] = true
+				h.markFetchedLocked(resolve(playlistURL, segment.URI))
 			}
 			h.mu.Unlock()
 			h.rec.Summary.Detail["join_segments_back"] = len(playlist.Segments) - begin
@@ -796,8 +828,12 @@ func (h *hlsProbe) fetchWindowPart(ctx context.Context, playlistURL string, matc
 			// ask again when it is nearer.
 			h.count("part_early")
 			pause := time.Duration(ahead) * part / 2
-			if pause < 20*time.Millisecond {
-				pause = 20 * time.Millisecond
+			minPause := part / 2
+			if minPause < 2*time.Millisecond {
+				minPause = 2 * time.Millisecond
+			}
+			if pause < minPause {
+				pause = minPause
 			}
 			if pause > time.Second {
 				pause = time.Second

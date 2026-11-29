@@ -13,6 +13,7 @@ use crate::error::{ControllerError, ControllerErrorCode, ControllerStage, Result
 
 const MAX_PUBLISHED_KEYS: usize = 8;
 const MINIMUM_ROTATION_OVERLAP_SECONDS: i64 = 95;
+const ED25519_SIGNATURE_SEGMENT_BYTES: usize = 86;
 const REDACTED: &str = "[REDACTED]";
 
 /// One old public key retained through the capability lifetime plus clock skew.
@@ -173,6 +174,7 @@ impl fmt::Debug for JwksView {
 /// Online Ed25519 issuer with one active private key and public-only overlap keys.
 pub struct Ed25519CapabilityIssuer {
     active_key_id: KeyId,
+    encoded_protected_header: String,
     signing_key: SigningKey,
     retiring_keys: Vec<RetiringPublicKey>,
 }
@@ -190,6 +192,13 @@ impl Ed25519CapabilityIssuer {
         signing_key: SigningKey,
         mut retiring_keys: Vec<RetiringPublicKey>,
     ) -> Result<Self> {
+        #[derive(Serialize)]
+        struct ProtectedHeader<'a> {
+            alg: &'static str,
+            kid: &'a KeyId,
+            typ: &'static str,
+        }
+
         let active_key_id = KeyId::new(active_key_id).map_err(|_error| {
             ControllerError::new(
                 ControllerErrorCode::InvalidControllerState,
@@ -216,8 +225,16 @@ impl Ed25519CapabilityIssuer {
                 ));
             }
         }
+        let header = serde_json::to_vec(&ProtectedHeader {
+            alg: PROTECTED_ALGORITHM,
+            kid: &active_key_id,
+            typ: PROTECTED_TOKEN_TYPE,
+        })
+        .map_err(|_error| signing_error())?;
+        let encoded_protected_header = URL_SAFE_NO_PAD.encode(header);
         Ok(Self {
             active_key_id,
+            encoded_protected_header,
             signing_key,
             retiring_keys,
         })
@@ -230,30 +247,24 @@ impl Ed25519CapabilityIssuer {
     ///
     /// Returns a stable error if canonical claims/header serialization fails.
     pub fn sign(&self, claims: &MediaCapabilityClaimsV1) -> Result<String> {
-        #[derive(Serialize)]
-        struct ProtectedHeader<'a> {
-            alg: &'static str,
-            kid: &'a KeyId,
-            typ: &'static str,
-        }
-
-        let header = serde_json::to_vec(&ProtectedHeader {
-            alg: PROTECTED_ALGORITHM,
-            kid: &self.active_key_id,
-            typ: PROTECTED_TOKEN_TYPE,
-        })
-        .map_err(|_error| signing_error())?;
         let claims = claims
             .to_canonical_json_vec()
             .map_err(|_error| signing_error())?;
-        let protected_segment = URL_SAFE_NO_PAD.encode(header);
-        let claims_segment = URL_SAFE_NO_PAD.encode(claims);
-        let signing_input = format!("{protected_segment}.{claims_segment}");
-        let signature = self.signing_key.sign(signing_input.as_bytes());
-        Ok(format!(
-            "{signing_input}.{}",
-            URL_SAFE_NO_PAD.encode(signature.to_bytes())
-        ))
+        let claims_encoded_len =
+            base64::encoded_len(claims.len(), false).ok_or_else(signing_error)?;
+        let total_len = self.encoded_protected_header.len()
+            + 1
+            + claims_encoded_len
+            + 1
+            + ED25519_SIGNATURE_SEGMENT_BYTES;
+        let mut compact = String::with_capacity(total_len);
+        compact.push_str(&self.encoded_protected_header);
+        compact.push('.');
+        URL_SAFE_NO_PAD.encode_string(&claims, &mut compact);
+        let signature = self.signing_key.sign(compact.as_bytes());
+        compact.push('.');
+        URL_SAFE_NO_PAD.encode_string(signature.to_bytes(), &mut compact);
+        Ok(compact)
     }
 
     /// Publish the active public key and still-valid overlap keys.
@@ -306,6 +317,7 @@ impl fmt::Debug for Ed25519CapabilityIssuer {
         formatter
             .debug_struct("Ed25519CapabilityIssuer")
             .field("active_key_id", &REDACTED)
+            .field("encoded_protected_header", &REDACTED)
             .field("signing_key", &REDACTED)
             .field("retiring_key_count", &self.retiring_keys.len())
             .finish()

@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
@@ -126,6 +127,7 @@ pub struct ExchangeStoreInsert {
     expected_edge_id: EdgeId,
     expected_endpoint_id: EndpointId,
     expected_endpoint_proof: String,
+    issued_at: i64,
     consume_expires_at: i64,
     capability_expires_at: i64,
     capability: CompactCapability,
@@ -141,6 +143,7 @@ impl ExchangeStoreInsert {
         expected_edge_id: EdgeId,
         expected_endpoint_id: EndpointId,
         expected_endpoint_proof: String,
+        issued_at: i64,
         consume_expires_at: i64,
         capability_expires_at: i64,
         capability: CompactCapability,
@@ -153,6 +156,7 @@ impl ExchangeStoreInsert {
             expected_edge_id,
             expected_endpoint_id,
             expected_endpoint_proof,
+            issued_at,
             consume_expires_at,
             capability_expires_at,
             capability,
@@ -181,6 +185,11 @@ impl ExchangeStoreInsert {
     #[must_use]
     pub fn expected_endpoint_proof(&self) -> &str {
         &self.expected_endpoint_proof
+    }
+
+    #[must_use]
+    pub const fn issued_at(&self) -> i64 {
+        self.issued_at
     }
 
     #[must_use]
@@ -223,6 +232,7 @@ impl fmt::Debug for ExchangeStoreInsert {
             .field("expected_edge_id", &REDACTED)
             .field("expected_endpoint_id", &REDACTED)
             .field("expected_endpoint_proof", &REDACTED)
+            .field("issued_at", &self.issued_at)
             .field("consume_expires_at", &self.consume_expires_at)
             .field("capability_expires_at", &self.capability_expires_at)
             .field("capability", &self.capability)
@@ -339,7 +349,7 @@ struct StoredExchange {
     expected_endpoint_proof: String,
     consume_expires_at: i64,
     consumed_at: Option<i64>,
-    lease: ExchangeLease,
+    lease: Option<ExchangeLease>,
 }
 
 /// Process-local mutex-backed implementation for deterministic tests only.
@@ -401,30 +411,33 @@ impl ExchangeStore for InMemoryExchangeStore {
             .records
             .lock()
             .map_err(|_error| ExchangeRejection::StorageUnavailable)?;
-        if records.contains_key(&insert.token_hash) {
-            return Err(ExchangeRejection::DuplicateToken);
-        }
         if records.len() >= self.max_entries {
-            return Err(ExchangeRejection::StorageUnavailable);
+            records.retain(|_, record| record.consume_expires_at > insert.issued_at);
         }
-        records.insert(
-            insert.token_hash,
-            StoredExchange {
-                expected_edge_id: insert.expected_edge_id,
-                expected_endpoint_id: insert.expected_endpoint_id,
-                expected_endpoint_proof: insert.expected_endpoint_proof,
-                consume_expires_at: insert.consume_expires_at,
-                consumed_at: None,
-                lease: ExchangeLease {
-                    capability: insert.capability,
-                    descriptor: insert.descriptor,
-                    expires_at: insert.capability_expires_at,
-                    operation: insert.operation,
-                    media_class: insert.media_class,
-                },
-            },
-        );
-        Ok(())
+        let at_capacity = records.len() >= self.max_entries;
+        match records.entry(insert.token_hash) {
+            Entry::Occupied(_) => Err(ExchangeRejection::DuplicateToken),
+            Entry::Vacant(entry) => {
+                if at_capacity {
+                    return Err(ExchangeRejection::StorageUnavailable);
+                }
+                entry.insert(StoredExchange {
+                    expected_edge_id: insert.expected_edge_id,
+                    expected_endpoint_id: insert.expected_endpoint_id,
+                    expected_endpoint_proof: insert.expected_endpoint_proof,
+                    consume_expires_at: insert.consume_expires_at,
+                    consumed_at: None,
+                    lease: Some(ExchangeLease {
+                        capability: insert.capability,
+                        descriptor: insert.descriptor,
+                        expires_at: insert.capability_expires_at,
+                        operation: insert.operation,
+                        media_class: insert.media_class,
+                    }),
+                });
+                Ok(())
+            }
+        }
     }
 
     fn consume(
@@ -457,7 +470,10 @@ impl ExchangeStore for InMemoryExchangeStore {
             return Err(ExchangeRejection::WrongEndpointProof);
         }
         record.consumed_at = Some(consume.now);
-        Ok(record.lease.clone())
+        record
+            .lease
+            .take()
+            .ok_or(ExchangeRejection::AlreadyConsumed)
     }
 
     fn purge_expired(&self, now: i64) -> std::result::Result<usize, ExchangeRejection> {
@@ -498,4 +514,95 @@ pub(crate) fn token_hash(token: &str) -> std::result::Result<[u8; 32], ExchangeR
 
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len() && bool::from(left.ct_eq(right))
+}
+
+#[cfg(test)]
+mod tests {
+    use media_object::{
+        DescriptorId, EdgeId, EndpointId, MediaClass, MediaEndpointDescriptorV1,
+        MediaEndpointDescriptorV1Params, MediaEndpointTransport, Operation, SessionId, TenantId,
+    };
+
+    use super::*;
+
+    fn test_descriptor() -> MediaEndpointDescriptorV1 {
+        MediaEndpointDescriptorV1::new(MediaEndpointDescriptorV1Params {
+            descriptor_id: DescriptorId::new("des_test_01").unwrap(),
+            tenant_id: TenantId::new("ten_test").unwrap(),
+            session_id: SessionId::new("ses_test").unwrap(),
+            session_epoch: 1,
+            endpoint_id: EndpointId::new("ep_test").unwrap(),
+            edge_id: EdgeId::new("edge_lon").unwrap(),
+            binding_generation: 1,
+            topology_generation: 1,
+            transport: MediaEndpointTransport::WebtransportDatagram,
+            origin: "https://edge-lon.example.test".to_owned(),
+            path: "/wt/v1".to_owned(),
+            expires_at: 2_000,
+        })
+        .unwrap()
+    }
+
+    fn make_insert(seed: u8, issued_at: i64, consume_expires_at: i64) -> ExchangeStoreInsert {
+        ExchangeStoreInsert::new(
+            [seed; 32],
+            EdgeId::new("edge_lon").unwrap(),
+            EndpointId::new("ep_test").unwrap(),
+            "proof_thumbprint".to_owned(),
+            issued_at,
+            consume_expires_at,
+            2_000,
+            CompactCapability::new(format!("hdr.payload.{seed}")),
+            test_descriptor(),
+            Operation::Subscribe,
+            MediaClass::Program,
+        )
+    }
+
+    #[test]
+    fn insert_lazily_purges_expired_entries_at_capacity_and_consume_takes_lease() {
+        let store = InMemoryExchangeStore::new(2).unwrap();
+        store.insert(make_insert(1, 100, 115)).unwrap();
+        store.insert(make_insert(2, 100, 150)).unwrap();
+
+        // Duplicate live key returns DuplicateToken even when full.
+        assert_eq!(
+            store.insert(make_insert(1, 110, 125)),
+            Err(ExchangeRejection::DuplicateToken)
+        );
+        // Live capacity full -> StorageUnavailable.
+        assert_eq!(
+            store.insert(make_insert(3, 110, 125)),
+            Err(ExchangeRejection::StorageUnavailable)
+        );
+        // Once record 1 expires (issued_at >= 115), insert lazily purges it and succeeds.
+        store.insert(make_insert(3, 120, 135)).unwrap();
+        assert_eq!(store.len().unwrap(), 2);
+
+        // Consuming record 3 takes the lease once and fails replay with AlreadyConsumed.
+        let edge = EdgeId::new("edge_lon").unwrap();
+        let endpoint = EndpointId::new("ep_test").unwrap();
+        let lease = store
+            .consume(ExchangeStoreConsume {
+                token_hash: [3; 32],
+                edge_id: &edge,
+                endpoint_id: &endpoint,
+                endpoint_proof_thumbprint: "proof_thumbprint",
+                now: 121,
+            })
+            .unwrap();
+        assert_eq!(lease.capability().expose(), "hdr.payload.3");
+        assert_eq!(
+            store
+                .consume(ExchangeStoreConsume {
+                    token_hash: [3; 32],
+                    edge_id: &edge,
+                    endpoint_id: &endpoint,
+                    endpoint_proof_thumbprint: "proof_thumbprint",
+                    now: 122,
+                })
+                .unwrap_err(),
+            ExchangeRejection::AlreadyConsumed
+        );
+    }
 }

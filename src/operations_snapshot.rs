@@ -7,7 +7,7 @@
 use crate::operations_controller::{OperationsControllerState, OPERATIONS_SNAPSHOT_SCHEMA};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const MAX_EVENTS: usize = 256;
 const MAX_STREAMS: usize = 4096;
@@ -281,13 +281,10 @@ fn enrich_topology_links(
     topology_links
         .into_iter()
         .map(|mut link| {
-            let Some(object) = link.as_object_mut() else {
+            let Some(key) = string_key(&link, &["from_node_id", "to_node_id", "role"]) else {
                 return link;
             };
-            let Some(key) = string_key(
-                &Value::Object(object.clone()),
-                &["from_node_id", "to_node_id", "role"],
-            ) else {
+            let Some(object) = link.as_object_mut() else {
                 return link;
             };
             let Some(observation) = observations.get(&key).and_then(|value| value.as_object())
@@ -411,27 +408,43 @@ fn recent_unique_events<I>(values: I, limit: usize) -> Vec<Value>
 where
     I: IntoIterator<Item = Value>,
 {
-    let mut events = unique_objects(
-        values,
-        |value| {
-            string_key(
-                value,
-                &[
-                    "node_id",
-                    "code",
-                    "message",
-                    "seen_unix_ms",
-                    "last_seen_unix_ms",
-                ],
-            )
-        },
-        limit.saturating_mul(2),
-    );
-    events.sort_by_key(event_time);
-    if events.len() > limit {
-        events.drain(..events.len() - limit);
+    if limit == 0 {
+        return Vec::new();
     }
-    events
+    let mut top: BTreeMap<(u64, usize), (String, Value)> = BTreeMap::new();
+    let mut in_top: HashSet<String> = HashSet::with_capacity(limit.min(512));
+    for (seq, value) in values.into_iter().enumerate() {
+        let ts = event_time(&value);
+        if top.len() == limit {
+            if let Some((&(min_ts, _), _)) = top.first_key_value() {
+                if ts <= min_ts {
+                    continue;
+                }
+            }
+        }
+        let Some(key) = string_key(
+            &value,
+            &[
+                "node_id",
+                "code",
+                "message",
+                "seen_unix_ms",
+                "last_seen_unix_ms",
+            ],
+        ) else {
+            continue;
+        };
+        if !in_top.insert(key.clone()) {
+            continue;
+        }
+        top.insert((ts, seq), (key, value));
+        if top.len() > limit {
+            if let Some((_, (evicted_key, _))) = top.pop_first() {
+                in_top.remove(&evicted_key);
+            }
+        }
+    }
+    top.into_values().map(|(_, value)| value).collect()
 }
 
 fn event_time(value: &Value) -> u64 {
@@ -839,5 +852,42 @@ mod tests {
         assert!(publication.get("head_object").is_none());
         assert!(publication.get("contiguous_object").is_none());
         assert!(publication.get("gap_count").is_none());
+    }
+
+    #[test]
+    fn recent_unique_events_keeps_newest_alerts_from_later_nodes_and_deduplicates() {
+        let mut events = Vec::new();
+        for i in 0..600_u64 {
+            events.push(json!({
+                "node_id": "edge-london",
+                "code": format!("OLD_{i}"),
+                "message": "older alert",
+                "seen_unix_ms": 1_000 + i
+            }));
+        }
+        let newest = json!({
+            "node_id": "edge-tokyo",
+            "code": "CRITICAL_NEW",
+            "message": "fresh alert from later node",
+            "seen_unix_ms": 99_000
+        });
+        events.push(newest.clone());
+        events.push(newest);
+
+        let selected = recent_unique_events(events, 10);
+        assert_eq!(selected.len(), 10);
+        assert_eq!(selected.last().unwrap()["code"], "CRITICAL_NEW");
+        assert_eq!(selected.last().unwrap()["seen_unix_ms"], 99_000);
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|item| item["code"] == "CRITICAL_NEW")
+                .count(),
+            1
+        );
+        // Verify ascending timestamp order.
+        for window in selected.windows(2) {
+            assert!(event_time(&window[0]) <= event_time(&window[1]));
+        }
     }
 }

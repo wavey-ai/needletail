@@ -35,21 +35,40 @@ import (
 //   not Needletail), and for other lanes. They
 //   come after the first eight so that a reader of the older files still
 //   reads these.
+type csvRecord struct {
+	kind       byte
+	index      int
+	latencyUs  int64
+	completeUs int64
+	col5       int64
+	size       int
+	keyFlag    int
+	packets    int
+	hasTimes   bool
+	times      serverTimes
+}
+
+const csvChannelCapacity = 4096
+
 type Recorder struct {
-	mu        sync.Mutex
-	index     *Index
-	audio     *AudioIndex
-	audioSeq  seqTracker
-	jitter    float64 // RFC 3550 interarrival jitter, in RTP units
-	jitterMax float64
+	mu          sync.Mutex
+	index       *Index
+	audio       *AudioIndex
+	audioSeq    seqTracker
+	jitter      float64 // RFC 3550 interarrival jitter, in RTP units
+	jitterMax   float64
 	lastTransit float64
 	haveTransit bool
 	// SkipNs leaves the first part of a run out of the latency summary, so
 	// that the start of a session is not reported as its steady state.
-	SkipNs int64
-	out       *bufio.Writer
-	file      *os.File
-	startedNs int64
+	SkipNs     int64
+	out        *bufio.Writer
+	file       *os.File
+	csvCh      chan csvRecord
+	csvDone    chan struct{}
+	csvClosed  bool
+	csvSenders sync.WaitGroup
+	startedNs  int64
 
 	Summary Summary
 
@@ -165,9 +184,27 @@ func NewRecorder(index *Index, framesPath string) (*Recorder, error) {
 		}
 		r.file = file
 		r.out = bufio.NewWriterSize(file, 1<<16)
-		fmt.Fprintln(r.out, recordHeader)
+		r.csvCh = make(chan csvRecord, csvChannelCapacity)
+		r.csvDone = make(chan struct{})
+		go r.csvWriterLoop()
 	}
 	return r, nil
+}
+
+func (r *Recorder) csvWriterLoop() {
+	defer close(r.csvDone)
+	fmt.Fprintln(r.out, recordHeader)
+	for rec := range r.csvCh {
+		var times *serverTimes
+		if rec.hasTimes {
+			times = &rec.times
+		}
+		fmt.Fprintf(r.out, "%c,%d,%d,%d,%d,%d,%d,%d,%s\n",
+			rec.kind, rec.index, rec.latencyUs, rec.completeUs,
+			rec.col5, rec.size, rec.keyFlag, rec.packets, serverColumns(times))
+	}
+	r.out.Flush()
+	r.file.Close()
 }
 
 func (r *Recorder) sinceStartMs(atNs int64) float64 { return float64(atNs-r.startedNs) / 1e6 }
@@ -200,7 +237,6 @@ func (r *Recorder) VideoFrame(fp uint64, key bool, size, packets int, firstNs, c
 func (r *Recorder) VideoFrameTimed(fp uint64, key bool, size, packets int, firstNs, completeNs int64,
 	times *serverTimes) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	s := &r.Summary
 	if s.FirstFrameMs < 0 {
 		s.FirstFrameMs = r.sinceStartMs(completeNs)
@@ -234,13 +270,34 @@ func (r *Recorder) VideoFrameTimed(fp uint64, key bool, size, packets int, first
 		s.VideoKeyFrames++
 	}
 	s.VideoBytes += int64(size)
-	if r.out != nil {
+	var rec csvRecord
+	var csvCh chan csvRecord
+	if r.csvCh != nil && !r.csvClosed {
 		keyFlag := 0
 		if key {
 			keyFlag = 1
 		}
-		fmt.Fprintf(r.out, "v,%d,%d,%d,%d,%d,%d,%d,%s\n", index, latency/1000, completeNs/1000,
-			firstNs/1000, size, keyFlag, packets, serverColumns(times))
+		rec = csvRecord{
+			kind:       'v',
+			index:      index,
+			latencyUs:  latency / 1000,
+			completeUs: completeNs / 1000,
+			col5:       firstNs / 1000,
+			size:       size,
+			keyFlag:    keyFlag,
+			packets:    packets,
+		}
+		if times != nil {
+			rec.hasTimes = true
+			rec.times = *times
+		}
+		csvCh = r.csvCh
+		r.csvSenders.Add(1)
+	}
+	r.mu.Unlock()
+	if csvCh != nil {
+		csvCh <- rec
+		r.csvSenders.Done()
 	}
 }
 
@@ -323,7 +380,6 @@ func (r *Recorder) AudioUnit(payload []byte, atNs int64, number int64, rtpSequen
 func (r *Recorder) AudioUnitTimed(payload []byte, atNs int64, number int64, rtpSequence bool,
 	times *serverTimes) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	s := &r.Summary
 	if s.FirstAudioMs < 0 {
 		s.FirstAudioMs = r.sinceStartMs(atNs)
@@ -344,6 +400,7 @@ func (r *Recorder) AudioUnitTimed(payload []byte, atNs int64, number int64, rtpS
 	gap, duplicate, late := r.audioSeq.note(number)
 	if duplicate {
 		s.AudioDuplicates++
+		r.mu.Unlock()
 		return
 	}
 	if late {
@@ -378,9 +435,30 @@ func (r *Recorder) AudioUnitTimed(payload []byte, atNs int64, number int64, rtpS
 	if index < 0 {
 		s.AudioUnknown++
 	}
-	if r.out != nil {
-		fmt.Fprintf(r.out, "a,%d,%d,%d,%d,%d,0,1,%s\n", index, latency/1000, atNs/1000, number,
-			len(payload), serverColumns(times))
+	var rec csvRecord
+	var csvCh chan csvRecord
+	if r.csvCh != nil && !r.csvClosed {
+		rec = csvRecord{
+			kind:       'a',
+			index:      index,
+			latencyUs:  latency / 1000,
+			completeUs: atNs / 1000,
+			col5:       number,
+			size:       len(payload),
+			keyFlag:    0,
+			packets:    1,
+		}
+		if times != nil {
+			rec.hasTimes = true
+			rec.times = *times
+		}
+		csvCh = r.csvCh
+		r.csvSenders.Add(1)
+	}
+	r.mu.Unlock()
+	if csvCh != nil {
+		csvCh <- rec
+		r.csvSenders.Done()
 	}
 }
 
@@ -407,7 +485,6 @@ func distribution(values []float64) map[string]float64 {
 
 func (r *Recorder) Finish(path string, failure error) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	s := &r.Summary
 	s.DurationSeconds = float64(time.Now().UnixNano()-r.startedNs) / 1e9
 	s.VideoLatencyMs = distribution(r.videoLat)
@@ -434,11 +511,21 @@ func (r *Recorder) Finish(path string, failure error) error {
 			s.KbpsBySecond = append(s.KbpsBySecond, r.seconds[second]*8/1000)
 		}
 	}
-	if r.out != nil {
-		r.out.Flush()
-		r.file.Close()
+	var csvCh chan csvRecord
+	var csvDone chan struct{}
+	if r.csvCh != nil && !r.csvClosed {
+		r.csvClosed = true
+		csvCh = r.csvCh
+		csvDone = r.csvDone
 	}
 	raw, _ := json.MarshalIndent(s, "", " ")
+	r.mu.Unlock()
+
+	if csvCh != nil {
+		r.csvSenders.Wait()
+		close(csvCh)
+		<-csvDone
+	}
 	if path == "" {
 		fmt.Println(string(raw))
 		return nil
