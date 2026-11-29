@@ -1,18 +1,25 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use needletail::operations_entrypoint::{OperationsEntrypointPolicy, OPERATIONS_WELL_KNOWN_PATH};
+use needletail::operations_entrypoint::{
+    read_assignment_file, OperationsCollectorAssignment, OperationsEntrypointPolicy,
+    OPERATIONS_WELL_KNOWN_PATH,
+};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::sync::watch;
+use tokio::time::{interval, timeout, MissedTickBehavior};
 
 const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
-const DEFAULT_MAX_CONNECTIONS: usize = 128;
+const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const ASSIGNMENT_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_REQUESTS_PER_CONNECTION: usize = 10_000;
+const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -73,6 +80,7 @@ struct Args {
 struct AppState {
     assignment_file: PathBuf,
     policy: OperationsEntrypointPolicy,
+    cached_assignment: Option<watch::Receiver<Option<OperationsCollectorAssignment>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,9 +132,35 @@ async fn main() -> Result<()> {
         args.max_lease_duration_ms,
     )
     .context("invalid Operations entry point policy")?;
+    let initial_assignment = read_assignment_file(&args.assignment_file).ok();
+    let (assignment_tx, assignment_rx) = watch::channel(initial_assignment);
+    let refresh_path = args.assignment_file.clone();
+    tokio::spawn(async move {
+        let mut ticker = interval(ASSIGNMENT_REFRESH_INTERVAL);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let path = refresh_path.clone();
+            let loaded = tokio::task::spawn_blocking(move || read_assignment_file(&path).ok())
+                .await
+                .unwrap_or(None);
+            assignment_tx.send_if_modified(|current| {
+                if *current != loaded {
+                    *current = loaded;
+                    true
+                } else {
+                    false
+                }
+            });
+            if assignment_tx.is_closed() {
+                break;
+            }
+        }
+    });
     let state = Arc::new(AppState {
         assignment_file: args.assignment_file,
         policy,
+        cached_assignment: Some(assignment_rx),
     });
     let listener = TcpListener::bind(args.listen)
         .await
@@ -156,47 +190,140 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn serve_connection(mut stream: TcpStream, state: &AppState) -> Result<()> {
+async fn serve_connection(stream: TcpStream, state: &AppState) -> Result<()> {
     stream.set_nodelay(true)?;
-    let request = match timeout(REQUEST_TIMEOUT, read_request_head(&mut stream)).await {
-        Ok(Ok(request)) => request,
-        Ok(Err(error)) => {
-            write_response(&mut stream, error_response(error), RequestMethod::Get).await?;
+    serve_io(stream, state).await
+}
+
+async fn serve_io<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    state: &AppState,
+) -> Result<()> {
+    let mut buffer = Vec::with_capacity(1024);
+    for served in 0..MAX_REQUESTS_PER_CONNECTION {
+        let read_timeout = if served == 0 {
+            REQUEST_TIMEOUT
+        } else {
+            KEEP_ALIVE_IDLE_TIMEOUT
+        };
+        let request = match read_request_head(&mut stream, &mut buffer, read_timeout).await {
+            Ok(Some(request)) => request,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                let _ = timeout(
+                    REQUEST_TIMEOUT,
+                    write_response(&mut stream, error_response(error), RequestMethod::Get, false),
+                )
+                .await;
+                return Ok(());
+            }
+        };
+        let (method, route) = match parse_request(&request) {
+            Ok(request) => request,
+            Err(error) => {
+                let _ = timeout(
+                    REQUEST_TIMEOUT,
+                    write_response(&mut stream, error_response(error), RequestMethod::Get, false),
+                )
+                .await;
+                return Ok(());
+            }
+        };
+        let keep_alive =
+            !request_wants_close(&request) && served + 1 < MAX_REQUESTS_PER_CONNECTION;
+        let response = route_request(route, state);
+        match timeout(
+            REQUEST_TIMEOUT,
+            write_response(&mut stream, response, method, keep_alive),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Ok(()),
+        }
+        if !keep_alive {
             return Ok(());
         }
-        Err(_) => return Ok(()),
-    };
-    let (method, route) = match parse_request(&request) {
-        Ok(request) => request,
-        Err(error) => {
-            write_response(&mut stream, error_response(error), RequestMethod::Get).await?;
-            return Ok(());
-        }
-    };
-    let response = route_request(route, state);
-    write_response(&mut stream, response, method).await?;
+    }
     Ok(())
 }
 
-async fn read_request_head(stream: &mut TcpStream) -> Result<Vec<u8>, RequestError> {
-    let mut request = Vec::with_capacity(1024);
+async fn read_request_head<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buffer: &mut Vec<u8>,
+    first_byte_timeout: Duration,
+) -> Result<Option<Vec<u8>>, RequestError> {
+    if let Some(end) = find_header_end(buffer) {
+        let head = buffer[..end].to_vec();
+        buffer.drain(..end);
+        return Ok(Some(head));
+    }
     let mut chunk = [0_u8; 1024];
+    let mut waiting_for_first_byte = buffer.is_empty();
     loop {
-        let read = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|_| RequestError::BadRequest)?;
+        let step_timeout = if waiting_for_first_byte {
+            first_byte_timeout
+        } else {
+            REQUEST_TIMEOUT
+        };
+        let read = match timeout(step_timeout, stream.read(&mut chunk)).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(_)) => return Err(RequestError::BadRequest),
+            Err(_) => return Ok(None),
+        };
         if read == 0 {
+            if buffer.is_empty() {
+                return Ok(None);
+            }
             return Err(RequestError::BadRequest);
         }
-        if request.len().saturating_add(read) > MAX_REQUEST_HEAD_BYTES {
+        waiting_for_first_byte = false;
+        if buffer.len().saturating_add(read) > MAX_REQUEST_HEAD_BYTES {
             return Err(RequestError::BadRequest);
         }
-        request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-            return Ok(request);
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(end) = find_header_end(buffer) {
+            let head = buffer[..end].to_vec();
+            buffer.drain(..end);
+            return Ok(Some(head));
         }
     }
+}
+
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|pos| pos + 4)
+}
+
+fn request_wants_close(request: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(request) else {
+        return true;
+    };
+    for line in text.split("\r\n").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            if name.eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("close"))
+            {
+                return true;
+            }
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return true;
+            }
+            if name.eq_ignore_ascii_case("content-length") && value.trim() != "0" {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn parse_request(request: &[u8]) -> Result<(RequestMethod, RequestRoute), RequestError> {
@@ -245,9 +372,17 @@ fn route_request(route: RequestRoute, state: &AppState) -> HttpResponse {
 }
 
 fn resolve_collector(state: &AppState) -> Result<String, ()> {
+    let now = unix_time_ms();
+    if let Some(cache) = &state.cached_assignment {
+        let assignment = cache.borrow();
+        return assignment
+            .as_ref()
+            .ok_or(())
+            .and_then(|assignment| state.policy.resolve(assignment, now).map_err(|_| ()));
+    }
     state
         .policy
-        .resolve_file(&state.assignment_file, unix_time_ms())
+        .resolve_file(&state.assignment_file, now)
         .map_err(|_| ())
 }
 
@@ -311,10 +446,11 @@ fn error_response(error: RequestError) -> HttpResponse {
     }
 }
 
-async fn write_response(
-    stream: &mut TcpStream,
+async fn write_response<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     response: HttpResponse,
     method: RequestMethod,
+    keep_alive: bool,
 ) -> Result<()> {
     let reason = match response.status {
         200 => "OK",
@@ -326,37 +462,41 @@ async fn write_response(
         505 => "HTTP Version Not Supported",
         _ => "Internal Server Error",
     };
-    let mut head = format!(
+    let connection_header = if keep_alive { "keep-alive" } else { "close" };
+    let mut payload = format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: text/plain; charset=utf-8\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store, max-age=0\r\n\
          Referrer-Policy: no-referrer\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         Connection: close\r\n",
+         Connection: {}\r\n",
         response.status,
         reason,
-        response.body.len()
+        response.body.len(),
+        connection_header
     );
     if let Some(location) = response.location {
-        head.push_str("Location: ");
-        head.push_str(&location);
-        head.push_str("\r\n");
+        payload.push_str("Location: ");
+        payload.push_str(&location);
+        payload.push_str("\r\n");
     }
     if let Some(allow) = response.allow {
-        head.push_str("Allow: ");
-        head.push_str(allow);
-        head.push_str("\r\n");
+        payload.push_str("Allow: ");
+        payload.push_str(allow);
+        payload.push_str("\r\n");
     }
     if response.status == 503 {
-        head.push_str("Retry-After: 2\r\n");
+        payload.push_str("Retry-After: 2\r\n");
     }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).await?;
+    payload.push_str("\r\n");
     if method == RequestMethod::Get {
-        stream.write_all(response.body.as_bytes()).await?;
+        payload.push_str(response.body);
     }
-    stream.shutdown().await?;
+    stream.write_all(payload.as_bytes()).await?;
+    if !keep_alive {
+        stream.shutdown().await?;
+    }
     Ok(())
 }
 
@@ -459,6 +599,7 @@ mod tests {
         let state = AppState {
             assignment_file,
             policy,
+            cached_assignment: None,
         };
 
         let redirect = route_request(RequestRoute::Discover, &state);
@@ -474,5 +615,68 @@ mod tests {
         assert!(unavailable.location.is_none());
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn serves_multiple_requests_over_keep_alive_connection_and_honors_close() {
+        let policy = OperationsEntrypointPolicy::new(
+            "needletail-controller".to_owned(),
+            "ops.example.test".to_owned(),
+            vec!["https://ops-eu.example.test/mesh".to_owned()],
+            5_000,
+            1_000,
+            30_000,
+        )
+        .unwrap();
+        let now = unix_time_ms();
+        let (_tx, rx) = watch::channel(Some(OperationsCollectorAssignment {
+            schema_version: 1,
+            authority: "needletail-controller".to_owned(),
+            term: 8,
+            fencing_generation: 21,
+            leader_node_id: "collector-eu".to_owned(),
+            leader_region: "europe-west4".to_owned(),
+            quorum_healthy: true,
+            voters_online: 3,
+            voters_total: 5,
+            committed_at_unix_ms: now.saturating_sub(1_000),
+            lease_expires_unix_ms: now.saturating_add(10_000),
+            public_endpoint: "https://ops-eu.example.test/mesh".to_owned(),
+        }));
+        let state = Arc::new(AppState {
+            assignment_file: PathBuf::from("/nonexistent/cached-only.json"),
+            policy,
+            cached_assignment: Some(rx),
+        });
+        let (mut client, server_stream) = tokio::io::duplex(4096);
+        let server_state = Arc::clone(&state);
+        let server = tokio::spawn(async move {
+            serve_io(server_stream, &server_state).await.unwrap();
+        });
+
+        client
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: ops.example.test\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = vec![0_u8; 4096];
+        let n = client.read(&mut buf).await.unwrap();
+        let resp1 = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(resp1.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(resp1.contains("Connection: keep-alive\r\n"));
+
+        client
+            .write_all(
+                b"GET /.well-known/needletail-operations HTTP/1.1\r\nHost: ops.example.test\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp2 = Vec::new();
+        client.read_to_end(&mut resp2).await.unwrap();
+        let resp2 = std::str::from_utf8(&resp2).unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 307 Temporary Redirect\r\n"));
+        assert!(resp2.contains("Connection: close\r\n"));
+        assert!(resp2.contains("Location: https://ops-eu.example.test/mesh\r\n"));
+
+        server.await.unwrap();
     }
 }

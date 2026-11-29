@@ -13,7 +13,7 @@ base64 = "0.22"
 # Keep Cargo 1.81 able to parse the optional PKCS#8 dependency graph recorded
 # for ed25519-dalek; base64ct 1.8 switched its manifest to edition 2024.
 base64ct = { version = "=1.7.3", default-features = false, optional = true }
-ed25519-dalek = { version = "2.1", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["fast", "std"] }
 media-object = "0.1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

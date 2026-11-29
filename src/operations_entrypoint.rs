@@ -207,52 +207,57 @@ impl OperationsEntrypointPolicy {
         assignment_path: &Path,
         now_unix_ms: u64,
     ) -> Result<String, OperationsAssignmentError> {
-        let parent = assignment_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .ok_or(OperationsAssignmentError::Unavailable)?;
-        let parent_metadata =
-            fs::symlink_metadata(parent).map_err(|_| OperationsAssignmentError::Unavailable)?;
-        if !parent_metadata.file_type().is_dir() || parent_metadata.file_type().is_symlink() {
-            return Err(OperationsAssignmentError::Unavailable);
-        }
-        #[cfg(unix)]
-        if parent_metadata.permissions().mode() & 0o022 != 0 {
-            return Err(OperationsAssignmentError::Unavailable);
-        }
-        let path_metadata = fs::symlink_metadata(assignment_path)
-            .map_err(|_| OperationsAssignmentError::Unavailable)?;
-        if !path_metadata.file_type().is_file() || path_metadata.file_type().is_symlink() {
-            return Err(OperationsAssignmentError::Unavailable);
-        }
-        #[cfg(unix)]
-        if path_metadata.permissions().mode() & 0o022 != 0 {
-            return Err(OperationsAssignmentError::Unavailable);
-        }
-        let file =
-            File::open(assignment_path).map_err(|_| OperationsAssignmentError::Unavailable)?;
-        #[cfg(unix)]
-        {
-            let opened_metadata = file
-                .metadata()
-                .map_err(|_| OperationsAssignmentError::Unavailable)?;
-            if path_metadata.dev() != opened_metadata.dev()
-                || path_metadata.ino() != opened_metadata.ino()
-            {
-                return Err(OperationsAssignmentError::Unavailable);
-            }
-        }
-        let mut bytes = Vec::with_capacity(MAX_ASSIGNMENT_BYTES.min(4096));
-        file.take((MAX_ASSIGNMENT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| OperationsAssignmentError::Unavailable)?;
-        if bytes.len() > MAX_ASSIGNMENT_BYTES {
-            return Err(OperationsAssignmentError::Unavailable);
-        }
-        let assignment: OperationsCollectorAssignment =
-            serde_json::from_slice(&bytes).map_err(|_| OperationsAssignmentError::Unavailable)?;
+        let assignment = read_assignment_file(assignment_path)?;
         self.resolve(&assignment, now_unix_ms)
     }
+}
+
+pub fn read_assignment_file(
+    assignment_path: &Path,
+) -> Result<OperationsCollectorAssignment, OperationsAssignmentError> {
+    let parent = assignment_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or(OperationsAssignmentError::Unavailable)?;
+    let parent_metadata =
+        fs::symlink_metadata(parent).map_err(|_| OperationsAssignmentError::Unavailable)?;
+    if !parent_metadata.file_type().is_dir() || parent_metadata.file_type().is_symlink() {
+        return Err(OperationsAssignmentError::Unavailable);
+    }
+    #[cfg(unix)]
+    if parent_metadata.permissions().mode() & 0o022 != 0 {
+        return Err(OperationsAssignmentError::Unavailable);
+    }
+    let path_metadata = fs::symlink_metadata(assignment_path)
+        .map_err(|_| OperationsAssignmentError::Unavailable)?;
+    if !path_metadata.file_type().is_file() || path_metadata.file_type().is_symlink() {
+        return Err(OperationsAssignmentError::Unavailable);
+    }
+    #[cfg(unix)]
+    if path_metadata.permissions().mode() & 0o022 != 0 {
+        return Err(OperationsAssignmentError::Unavailable);
+    }
+    let file =
+        File::open(assignment_path).map_err(|_| OperationsAssignmentError::Unavailable)?;
+    #[cfg(unix)]
+    {
+        let opened_metadata = file
+            .metadata()
+            .map_err(|_| OperationsAssignmentError::Unavailable)?;
+        if path_metadata.dev() != opened_metadata.dev()
+            || path_metadata.ino() != opened_metadata.ino()
+        {
+            return Err(OperationsAssignmentError::Unavailable);
+        }
+    }
+    let mut bytes = Vec::with_capacity(MAX_ASSIGNMENT_BYTES.min(4096));
+    file.take((MAX_ASSIGNMENT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| OperationsAssignmentError::Unavailable)?;
+    if bytes.len() > MAX_ASSIGNMENT_BYTES {
+        return Err(OperationsAssignmentError::Unavailable);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| OperationsAssignmentError::Unavailable)
 }
 
 fn parse_operations_endpoint(input: &str) -> Option<OperationsEndpoint> {

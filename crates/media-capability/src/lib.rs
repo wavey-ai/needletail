@@ -578,20 +578,11 @@ impl MediaCapabilityVerifier {
         )?;
         let protected_header = parse_protected_header(&protected_bytes)?;
         let entry = self.keyring.accepted(&protected_header.kid, now)?;
-        let signature_bytes =
-            decode_canonical_segment("signature", parts.signature, ED25519_SIGNATURE_BYTES)?;
-        let signature = Signature::from_slice(&signature_bytes).map_err(|_error| {
-            CapabilityVerifierError::new(
-                CapabilityVerifierErrorCode::InvalidSignature,
-                "signature",
-                "signature is not a 64-byte Ed25519 value",
-            )
-        })?;
+        let signature = decode_canonical_signature(parts.signature)?;
 
-        let signing_input = parts.signing_input();
         entry
             .key
-            .verify_strict(&signing_input, &signature)
+            .verify_strict(parts.signing_input, &signature)
             .map_err(|_error| {
                 CapabilityVerifierError::new(
                     CapabilityVerifierErrorCode::InvalidSignature,
@@ -694,6 +685,7 @@ struct CompactParts<'a> {
     protected_header: &'a str,
     claims: &'a str,
     signature: &'a str,
+    signing_input: &'a [u8],
 }
 
 impl<'a> CompactParts<'a> {
@@ -705,14 +697,24 @@ impl<'a> CompactParts<'a> {
                 "compact capability exceeds its fixed total bound",
             ));
         }
-        let mut segments = compact.split('.');
-        let protected_header = segments.next().unwrap_or_default();
-        let claims = segments.next().unwrap_or_default();
-        let signature = segments.next().unwrap_or_default();
+        let Some((protected_header, rest)) = compact.split_once('.') else {
+            return Err(CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::MalformedCompactJws,
+                "compact_jws",
+                "capability must contain exactly three nonempty compact JWS segments",
+            ));
+        };
+        let Some((claims, signature)) = rest.split_once('.') else {
+            return Err(CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::MalformedCompactJws,
+                "compact_jws",
+                "capability must contain exactly three nonempty compact JWS segments",
+            ));
+        };
         if protected_header.is_empty()
             || claims.is_empty()
             || signature.is_empty()
-            || segments.next().is_some()
+            || signature.contains('.')
         {
             return Err(CapabilityVerifierError::new(
                 CapabilityVerifierErrorCode::MalformedCompactJws,
@@ -720,20 +722,56 @@ impl<'a> CompactParts<'a> {
                 "capability must contain exactly three nonempty compact JWS segments",
             ));
         }
+        let sig_dot_index = protected_header.len() + 1 + claims.len();
         Ok(Self {
             protected_header,
             claims,
             signature,
+            signing_input: &compact.as_bytes()[..sig_dot_index],
         })
     }
+}
 
-    fn signing_input(&self) -> Vec<u8> {
-        let mut input = Vec::with_capacity(self.protected_header.len() + self.claims.len() + 1);
-        input.extend_from_slice(self.protected_header.as_bytes());
-        input.push(b'.');
-        input.extend_from_slice(self.claims.as_bytes());
-        input
+fn decode_canonical_signature(segment: &str) -> Result<Signature> {
+    // `base64::Engine::decode_slice` requires an output buffer sized to its
+    // conservative decoded-length estimate (`86 / 4 * 3 + 3 = 66` bytes).
+    let mut decoded = [0_u8; ED25519_SIGNATURE_BYTES + 2];
+    let written = URL_SAFE_NO_PAD
+        .decode_slice(segment, &mut decoded)
+        .map_err(|_error| {
+            CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+                "signature",
+                "segment is not canonical unpadded base64url",
+            )
+        })?;
+    if written != ED25519_SIGNATURE_BYTES {
+        return Err(CapabilityVerifierError::new(
+            CapabilityVerifierErrorCode::InvalidSignature,
+            "signature",
+            "signature is not a 64-byte Ed25519 value",
+        ));
     }
+    let mut signature_bytes = [0_u8; ED25519_SIGNATURE_BYTES];
+    signature_bytes.copy_from_slice(&decoded[..ED25519_SIGNATURE_BYTES]);
+    let mut canonical = [0_u8; ED25519_SIGNATURE_SEGMENT_BYTES];
+    let encoded_len = URL_SAFE_NO_PAD
+        .encode_slice(signature_bytes, &mut canonical)
+        .map_err(|_error| {
+            CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+                "signature",
+                "segment has a non-canonical base64url representation",
+            )
+        })?;
+    if encoded_len != ED25519_SIGNATURE_SEGMENT_BYTES || canonical.as_slice() != segment.as_bytes() {
+        return Err(CapabilityVerifierError::new(
+            CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+            "signature",
+            "segment has a non-canonical base64url representation",
+        ));
+    }
+    Ok(Signature::from_bytes(&signature_bytes))
 }
 
 fn validate_segment_syntax(field: &'static str, segment: &str, maximum: usize) -> Result<()> {

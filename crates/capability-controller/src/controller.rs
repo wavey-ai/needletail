@@ -746,6 +746,7 @@ where
                     request,
                     &admission.descriptor,
                     &compact,
+                    now,
                     ExchangeDeadlines {
                         consume_expires_at: exchange_expires_at,
                         capability_expires_at: expires_at,
@@ -787,6 +788,7 @@ where
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_browser_exchange(
         &self,
         proof: &str,
@@ -794,6 +796,7 @@ where
         request: &BrokerAuthorizationRequest,
         descriptor: &MediaEndpointDescriptorV1,
         capability: &CompactCapability,
+        issued_at: i64,
         deadlines: ExchangeDeadlines,
     ) -> Result<ExchangeToken> {
         for _attempt in 0..MAX_EXCHANGE_INSERT_ATTEMPTS {
@@ -812,6 +815,7 @@ where
                 descriptor.edge_id().clone(),
                 fact.endpoint_id().clone(),
                 proof.to_owned(),
+                issued_at,
                 deadlines.consume_expires_at,
                 deadlines.capability_expires_at,
                 capability.clone(),
