@@ -50,7 +50,7 @@ function sanitizePlaylist(text) {
     .join("\n");
 }
 
-function proxyRequest(targetBase, targetPath, req, res) {
+function proxyRequest(targetBase, targetPath, req, res, attempt = 0) {
   if (req.method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
     res.end();
@@ -66,6 +66,7 @@ function proxyRequest(targetBase, targetPath, req, res) {
   }
 
   const isM3u8 = url.pathname.endsWith(".m3u8");
+  let upstreamFinished = false;
   const upstream = client.request(
     url,
     {
@@ -95,12 +96,13 @@ function proxyRequest(targetBase, targetPath, req, res) {
         const chunks = [];
         upRes.on("data", (c) => chunks.push(c));
         upRes.on("end", () => {
+          upstreamFinished = true;
           const body = Buffer.from(sanitizePlaylist(Buffer.concat(chunks).toString("utf8")), "utf8");
           headers["content-length"] = String(body.length);
-          if (!res.headersSent) {
+          if (!res.headersSent && !res.writableEnded) {
             res.writeHead(status, headers);
           }
-          res.end(body);
+          if (!res.writableEnded) res.end(body);
         });
         return;
       }
@@ -108,24 +110,42 @@ function proxyRequest(targetBase, targetPath, req, res) {
       if (upRes.headers["content-length"]) {
         headers["content-length"] = upRes.headers["content-length"];
       }
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded) {
         res.writeHead(status, headers);
       }
+      upRes.on("end", () => {
+        upstreamFinished = true;
+      });
       upRes.pipe(res);
     }
   );
 
-  req.on("close", () => {
-    if (!res.writableEnded) {
+  // Only abort upstream if the client actually closed the response socket
+  // before the response completed. (Listening on req 'close' aborts GETs
+  // immediately in Node 18+ as soon as the empty request body finishes!)
+  const onResClose = () => {
+    if (!res.writableEnded && !upstreamFinished) {
       upstream.destroy();
     }
-  });
+  };
+  res.once("close", onResClose);
 
   upstream.on("timeout", () => {
     upstream.destroy(new Error("upstream timeout"));
   });
 
   upstream.on("error", (err) => {
+    res.off("close", onResClose);
+    if (
+      attempt === 0 &&
+      !res.headersSent &&
+      !res.writableEnded &&
+      (req.method === "GET" || req.method === "HEAD") &&
+      (err.code === "ECONNRESET" || err.message === "socket hang up")
+    ) {
+      proxyRequest(targetBase, targetPath, req, res, 1);
+      return;
+    }
     if (!res.headersSent && !res.writableEnded) {
       console.log(`[proxy-err] ${targetPath}: ${err.message}`);
       res.writeHead(502, { ...CORS_HEADERS, "content-type": "application/json" });
