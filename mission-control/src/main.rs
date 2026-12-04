@@ -5,15 +5,43 @@ mod app {
     use leptos::{mount::mount_to_body, prelude::*};
     use needletail_mission_control::{
         bounded_contrib_streams, bounded_edge_streams, bounded_edges, bounded_ingest_sessions,
-        bounded_nodes, bounded_relay_nodes, contributor_latency, effective_delivery,
-        monotonic_rate_per_second, operational_activity, operational_alerts, state_tone,
-        ContribStatus, DeliverySnapshot, DurationHistogram, EdgeNode, EdgeService, EventSource,
-        IngestSession, ListenerStatus, MeshStatus, OperationalEvent, OperationsCollectorStatus,
-        ProtocolRuntime, PublicationSnapshot, RelayNodeSession, RouteLane,
-        OPERATIONS_SNAPSHOT_SCHEMA,
+        bounded_nodes, bounded_relay_nodes, build_observer_feeds, contributor_latency,
+        effective_delivery, monotonic_rate_per_second, operational_activity, operational_alerts,
+        state_tone, ContribStatus, DeliverySnapshot, DurationHistogram, EdgeNode, EdgeService,
+        EventSource, IngestSession, ListenerStatus, MeshStatus, ObserverFeedDescriptor,
+        ObserverFeedMetrics, ObserverInfo, ObserverPlayerSnapshot, OperationalEvent,
+        OperationsCollectorStatus, ProtocolRuntime, PublicationSnapshot, RelayNodeSession,
+        RouteLane, OPERATIONS_SNAPSHOT_SCHEMA,
     };
-    use wasm_bindgen::{closure::Closure, JsCast};
+    use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast, JsValue};
     use wasm_bindgen_futures::spawn_local;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = syncGrid, catch)]
+        fn js_observer_sync_grid(specs_json: &str, engine: &str) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = syncAbr, catch)]
+        fn js_observer_sync_abr(video_id: &str, url: &str, engine: &str) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = setAbrLevel, catch)]
+        fn js_observer_set_abr_level(level: i32) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = pollMetricsJson, catch)]
+        fn js_observer_poll_metrics() -> Result<String, JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = resync, catch)]
+        fn js_observer_resync(key: Option<&str>) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = toggleMute, catch)]
+        fn js_observer_toggle_mute(key: &str) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = setPaused, catch)]
+        fn js_observer_set_paused(paused: bool) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "__ntObserver"], js_name = destroyAll, catch)]
+        fn js_observer_destroy_all() -> Result<(), JsValue>;
+    }
 
     const DEFAULT_EDGE_API: &str = "/api/mesh";
     const POLL_INTERVAL_MS: u32 = 5_000;
@@ -42,6 +70,7 @@ mod app {
         Network,
         Streams,
         Ingest,
+        Observer,
         Nodes,
         Routes,
         Performance,
@@ -54,6 +83,7 @@ mod app {
                 "network" => Self::Network,
                 "streams" => Self::Streams,
                 "ingest" => Self::Ingest,
+                "observer" => Self::Observer,
                 "nodes" => Self::Nodes,
                 "routes" => Self::Routes,
                 "performance" => Self::Performance,
@@ -68,6 +98,7 @@ mod app {
                 Self::Network => "network",
                 Self::Streams => "streams",
                 Self::Ingest => "ingest",
+                Self::Observer => "observer",
                 Self::Nodes => "nodes",
                 Self::Routes => "routes",
                 Self::Performance => "performance",
@@ -81,6 +112,7 @@ mod app {
                 Self::Network => "Network map",
                 Self::Streams => "Streams",
                 Self::Ingest => "Contributor ingest",
+                Self::Observer => "RIST / SRT Observer",
                 Self::Nodes => "Nodes and edges",
                 Self::Routes => "Routes",
                 Self::Performance => "Performance",
@@ -395,6 +427,20 @@ mod app {
                         <span class="nav-section-label">"MEDIA"</span>
                         <NavItem target=Page::Streams current=page set_current=set_page badge=stream_count_badge badge_tone=|| "" />
                         <NavItem target=Page::Ingest current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
+                        <NavItem
+                            target=Page::Observer
+                            current=page
+                            set_current=set_page
+                            badge=move || {
+                                contrib
+                                    .get()
+                                    .and_then(|c| c.transcoder)
+                                    .filter(|tc| tc.enabled && !tc.renditions.is_empty())
+                                    .map(|tc| format!("{}v", tc.renditions.len()))
+                                    .unwrap_or_default()
+                            }
+                            badge_tone=|| ""
+                        />
                         <span class="nav-section-label">"INFRASTRUCTURE"</span>
                         <NavItem target=Page::Nodes current=page set_current=set_page badge=node_count_badge badge_tone=|| "" />
                         <NavItem target=Page::Routes current=page set_current=set_page badge=route_count_badge badge_tone=|| "" />
@@ -455,6 +501,9 @@ mod app {
                             Page::Ingest => view! {
                                 <IngestPage contrib />
                             }.into_any(),
+                            Page::Observer => view! {
+                                <ObserverPage contrib edge on_refresh=Callback::new(move |_| refresh()) />
+                            }.into_any(),
                             Page::Nodes => view! {
                                 <NodesPage edge />
                             }.into_any(),
@@ -481,6 +530,7 @@ mod app {
             Page::Network => "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 0c3 3 3 17 0 20m0-20C9 5 9 19 12 22M2.5 12h19",
             Page::Streams => "M4 6a12 12 0 0 1 16 0M7 10a8 8 0 0 1 10 0M10 14a4 4 0 0 1 4 0M12 18h.01",
             Page::Ingest => "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
+            Page::Observer => "M2 5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5zm8 15h4m-2-2v2M10 8.5l5 2.5-5 2.5v-5z",
             Page::Nodes => "M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01",
             Page::Routes => "M6 6h.01M18 6h.01M18 18h.01M6 6l6 6 6-6M12 12l6 6",
             Page::Performance => "M3 17l5-6 4 3 6-8 3 4",
@@ -3756,6 +3806,739 @@ mod app {
             format!("{:.2} s", value as f64 / 1_000.0)
         } else {
             format!("{value} ms")
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ObserverFilter {
+        Thumbs,
+        UpTo720,
+        All,
+    }
+
+    impl ObserverFilter {
+        fn matches(self, feed: &ObserverFeedDescriptor) -> bool {
+            match self {
+                Self::Thumbs => {
+                    (feed.role != "source" && feed.height > 0 && feed.height <= 576)
+                        || feed.height == 0
+                }
+                Self::UpTo720 => {
+                    (feed.role != "source" && feed.height > 0 && feed.height <= 720)
+                        || feed.height == 0
+                }
+                Self::All => true,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ObserverMode {
+        Grid,
+        Abr,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PlayerEngine {
+        HlsJs,
+        Native,
+    }
+
+    impl PlayerEngine {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::HlsJs => "hlsjs",
+                Self::Native => "native",
+            }
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    struct JsGridSpec {
+        id: String,
+        #[serde(rename = "videoId")]
+        video_id: String,
+        url: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SwitchIngestResponse {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    }
+
+    fn observer_stream_url(info: &ObserverInfo, slot: usize, path: &str) -> String {
+        if let (Some(base), Some(count)) = (info.stream_port_base, info.stream_port_count) {
+            if count > 0 {
+                let host = web_sys::window()
+                    .and_then(|w| w.location().hostname().ok())
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or_else(|| "127.0.0.1".to_owned());
+                let port = base.saturating_add((slot % usize::from(count)) as u16);
+                return format!("http://{host}:{port}{path}");
+            }
+        }
+        path.to_owned()
+    }
+
+    fn format_mbps(bps: u64) -> String {
+        if bps == 0 {
+            "—".to_owned()
+        } else if bps >= 10_000_000 {
+            format!("{:.1}M", bps as f64 / 1_000_000.0)
+        } else {
+            format!("{:.2}M", bps as f64 / 1_000_000.0)
+        }
+    }
+
+    fn latency_tone(ms: Option<u64>) -> &'static str {
+        match ms {
+            Some(v) if v < 1_200 => "healthy",
+            Some(v) if v < 2_500 => "warn",
+            Some(_) => "error",
+            None => "muted",
+        }
+    }
+
+    #[component]
+    fn ObserverPage(
+        contrib: ReadSignal<Option<ContribStatus>>,
+        edge: ReadSignal<Option<MeshStatus>>,
+        on_refresh: Callback<()>,
+    ) -> impl IntoView {
+        let _ = edge;
+        let (mode, set_mode) = signal(ObserverMode::Grid);
+        let (filter, set_filter) = signal(ObserverFilter::Thumbs);
+        let (engine, set_engine) = signal(PlayerEngine::HlsJs);
+        let (paused, set_paused) = signal(false);
+        let (focused_id, set_focused_id) = signal(None::<String>);
+        let (observer_info, set_observer_info) = signal(ObserverInfo::default());
+        let (info_loaded, set_info_loaded) = signal(false);
+        let (switch_banner, set_switch_banner) = signal(None::<String>);
+        let (switching, set_switching) = signal(false);
+        let (metrics, set_metrics) = signal(ObserverPlayerSnapshot::default());
+        let (master_m3u8, set_master_m3u8) = signal(String::from("Loading /live/1/master.m3u8…"));
+
+        // Fetch optional local/lab observer metadata (SRT/RIST switcher + port pool).
+        spawn_local(async move {
+            if let Ok(resp) = Request::get("/api/observer-info").send().await {
+                if resp.ok() {
+                    if let Ok(info) = resp.json::<ObserverInfo>().await {
+                        set_observer_info.set(info);
+                    }
+                }
+            }
+            set_info_loaded.set(true);
+        });
+
+        let all_feeds = Memo::new(move |_| build_observer_feeds(contrib.get().as_ref()));
+        let visible_feeds = Memo::new(move |_| {
+            let feeds = all_feeds.get();
+            let flt = filter.get();
+            let filtered: Vec<_> = feeds.iter().filter(|f| flt.matches(f)).cloned().collect();
+            if filtered.is_empty() {
+                feeds
+            } else {
+                filtered
+            }
+        });
+
+        let fetch_master_m3u8 = move || {
+            let source_id = all_feeds
+                .get_untracked()
+                .first()
+                .map(|f| f.id.clone())
+                .unwrap_or_else(|| "1".to_owned());
+            let path = format!("/live/{source_id}/master.m3u8");
+            spawn_local(async move {
+                match Request::get(&path).send().await {
+                    Ok(resp) if resp.ok() => {
+                        if let Ok(text) = resp.text().await {
+                            set_master_m3u8.set(text);
+                        }
+                    }
+                    Ok(resp) => set_master_m3u8.set(format!("HTTP {}", resp.status())),
+                    Err(err) => set_master_m3u8.set(format!("Error: {err}")),
+                }
+            });
+        };
+
+        // Sync JS players whenever visible feeds, mode, engine, or port pool changes.
+        Effect::new(move |_| {
+            if !info_loaded.get() {
+                return;
+            }
+            let info = observer_info.get();
+            let cur_mode = mode.get();
+            let cur_engine = engine.get().as_str();
+            let feeds = all_feeds.get();
+            let visible = visible_feeds.get();
+
+            match cur_mode {
+                ObserverMode::Grid => {
+                    let _ = js_observer_sync_abr("nt-observer-abr-video", "", cur_engine);
+                    let specs: Vec<JsGridSpec> = visible
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, f)| {
+                            let slot = feeds.iter().position(|x| x.id == f.id).unwrap_or(idx);
+                            let path = format!("/live/{}/stream.m3u8", f.id);
+                            JsGridSpec {
+                                id: f.id.clone(),
+                                video_id: format!("nt-obs-vid-{}", f.id),
+                                url: observer_stream_url(&info, slot, &path),
+                            }
+                        })
+                        .collect();
+                    if let Ok(json) = serde_json::to_string(&specs) {
+                        let eng = cur_engine.to_owned();
+                        Timeout::new(50, move || {
+                            let _ = js_observer_sync_grid(&json, &eng);
+                        })
+                        .forget();
+                    }
+                }
+                ObserverMode::Abr => {
+                    let _ = js_observer_sync_grid("[]", cur_engine);
+                    let source_id = feeds
+                        .first()
+                        .map(|f| f.id.clone())
+                        .unwrap_or_else(|| "1".to_owned());
+                    let path = format!("/live/{source_id}/master.m3u8");
+                    let url = observer_stream_url(&info, 11, &path);
+                    let eng = cur_engine.to_owned();
+                    Timeout::new(50, move || {
+                        let _ = js_observer_sync_abr("nt-observer-abr-video", &url, &eng);
+                    })
+                    .forget();
+                    fetch_master_m3u8();
+                }
+            }
+        });
+
+        // Poll player latency/buffer/resolution metrics every 500ms.
+        let poll_interval = StoredValue::new_local(Interval::new(500, move || {
+            if let Ok(json) = js_observer_poll_metrics() {
+                if let Ok(snap) = serde_json::from_str::<ObserverPlayerSnapshot>(&json) {
+                    set_metrics.set(snap);
+                }
+            }
+        }));
+        on_cleanup(move || {
+            poll_interval.dispose();
+            let _ = js_observer_destroy_all();
+        });
+
+        let switch_ingest = move |proto: &'static str| {
+            if switching.get_untracked() {
+                return;
+            }
+            set_switching.set(true);
+            set_switch_banner.set(Some(format!(
+                "Switching live 4K sender to {}…",
+                proto.to_uppercase()
+            )));
+            let refresh_cb = on_refresh;
+            spawn_local(async move {
+                let url = format!("/api/switch-ingest?mode={proto}");
+                match Request::post(&url).send().await {
+                    Ok(resp) => match resp.json::<SwitchIngestResponse>().await {
+                        Ok(body) if body.ok => {
+                            let target = body.target.unwrap_or_default();
+                            set_observer_info.update(|info| {
+                                info.active_ingest = Some(body.mode.unwrap_or_else(|| proto.to_owned()));
+                            });
+                            set_switch_banner.set(Some(format!(
+                                "Live sender switched to {} ({target})",
+                                proto.to_uppercase()
+                            )));
+                            refresh_cb.run(());
+                            Timeout::new(2_500, move || {
+                                let _ = js_observer_resync(None);
+                                refresh_cb.run(());
+                            })
+                            .forget();
+                        }
+                        Ok(body) => {
+                            set_switch_banner.set(Some(format!(
+                                "Switch failed: {}",
+                                body.error.unwrap_or_else(|| "unknown error".to_owned())
+                            )));
+                        }
+                        Err(err) => {
+                            set_switch_banner.set(Some(format!("Switch response error: {err}")));
+                        }
+                    },
+                    Err(err) => {
+                        set_switch_banner.set(Some(format!("Switch request failed: {err}")));
+                    }
+                }
+                set_switching.set(false);
+            });
+        };
+
+        let metrics_for = move |id: &str| -> Option<ObserverFeedMetrics> {
+            metrics.get().feeds.into_iter().find(|m| m.id == id)
+        };
+
+        let latency_summary = move || {
+            let mut lats: Vec<u64> = metrics
+                .get()
+                .feeds
+                .into_iter()
+                .filter(|m| m.playing)
+                .filter_map(|m| m.latency_ms)
+                .collect();
+            if lats.is_empty() {
+                return "—".to_owned();
+            }
+            lats.sort_unstable();
+            let min = lats[0];
+            let med = lats[lats.len() / 2];
+            let max = lats[lats.len() - 1];
+            format!("{min} / {med} / {max} ms")
+        };
+
+        view! {
+            <section class="observer-shell">
+                <div class="observer-toolbar">
+                    <div class="observer-controls">
+                        <div class="obs-seg" role="tablist">
+                            <button
+                                class=move || if mode.get() == ObserverMode::Grid { "active" } else { "" }
+                                on:click=move |_| set_mode.set(ObserverMode::Grid)
+                            >"Live Grid"</button>
+                            <button
+                                class=move || if mode.get() == ObserverMode::Abr { "active" } else { "" }
+                                on:click=move |_| set_mode.set(ObserverMode::Abr)
+                            >"ABR Master"</button>
+                        </div>
+
+                        <Show when=move || mode.get() == ObserverMode::Grid>
+                            <div class="obs-seg" title="Choose which versions to decode in the browser">
+                                <button
+                                    class=move || if filter.get() == ObserverFilter::Thumbs { "active" } else { "" }
+                                    on:click=move |_| set_filter.set(ObserverFilter::Thumbs)
+                                >"Thumbs ≤576p"</button>
+                                <button
+                                    class=move || if filter.get() == ObserverFilter::UpTo720 { "active" } else { "" }
+                                    on:click=move |_| set_filter.set(ObserverFilter::UpTo720)
+                                >"≤720p"</button>
+                                <button
+                                    class=move || if filter.get() == ObserverFilter::All { "active" } else { "" }
+                                    on:click=move |_| set_filter.set(ObserverFilter::All)
+                                >"All (incl 4K/HD)"</button>
+                            </div>
+                        </Show>
+
+                        <div class="obs-seg" title="Playback engine">
+                            <button
+                                class=move || if engine.get() == PlayerEngine::HlsJs { "active" } else { "" }
+                                on:click=move |_| set_engine.set(PlayerEngine::HlsJs)
+                            >"hls.js"</button>
+                            <button
+                                class=move || if engine.get() == PlayerEngine::Native { "active" } else { "" }
+                                on:click=move |_| set_engine.set(PlayerEngine::Native)
+                            >"Native HLS"</button>
+                        </div>
+
+                        <Show when=move || observer_info.get().can_switch_ingest>
+                            <div class="obs-seg obs-seg-proto" title="Switch live 4K test sender between SRT and RIST">
+                                <button
+                                    class=move || if observer_info.get().active_ingest.as_deref() == Some("srt") { "active" } else { "" }
+                                    disabled=move || switching.get()
+                                    on:click=move |_| switch_ingest("srt")
+                                >"Ingest: SRT"</button>
+                                <button
+                                    class=move || if observer_info.get().active_ingest.as_deref() == Some("rist") { "active" } else { "" }
+                                    disabled=move || switching.get()
+                                    on:click=move |_| switch_ingest("rist")
+                                >"Ingest: RIST"</button>
+                            </div>
+                        </Show>
+                    </div>
+
+                    <div class="observer-controls">
+                        <button class="action-button" on:click=move |_| { let _ = js_observer_resync(None); }>
+                            "Resync Live"
+                        </button>
+                        <button
+                            class=move || if paused.get() { "action-button paused" } else { "action-button" }
+                            on:click=move |_| {
+                                let next = !paused.get_untracked();
+                                set_paused.set(next);
+                                let _ = js_observer_set_paused(next);
+                            }
+                        >
+                            {move || if paused.get() { "Play All" } else { "Pause All" }}
+                        </button>
+                    </div>
+                </div>
+
+                {move || switch_banner.get().map(|msg| view! {
+                    <div class="observer-banner">{msg}</div>
+                })}
+
+                <div class="summary-grid observer-summary">
+                    <SummaryCard
+                        label="Hardware backend"
+                        value=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| tc.backend)
+                                .unwrap_or_else(|| "passthrough".to_owned())
+                        }
+                        detail=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| format!("state={} · auto_probe={}", tc.state, tc.auto_probe_source))
+                                .unwrap_or_else(|| "awaiting transcoder status".to_owned())
+                        }
+                    />
+                    <SummaryCard
+                        label="Active ingest"
+                        value=move || {
+                            let active: Vec<String> = contrib.get()
+                                .map(|c| {
+                                    c.runtime.ingest_sessions.recent.into_iter()
+                                        .filter(|s| s.state == "active")
+                                        .map(|s| s.protocol.to_uppercase())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if !active.is_empty() {
+                                active.join(", ")
+                            } else {
+                                observer_info.get().active_ingest
+                                    .map(|p| p.to_uppercase())
+                                    .unwrap_or_else(|| "idle".to_owned())
+                            }
+                        }
+                        detail=move || {
+                            contrib.get()
+                                .map(|c| format!(
+                                    "{} CC errors · {} drops",
+                                    c.runtime.mpeg_ts.continuity_errors,
+                                    c.runtime.mpeg_ts.payload_drops
+                                ))
+                                .unwrap_or_else(|| "telemetry opening".to_owned())
+                        }
+                    />
+                    <SummaryCard
+                        label="Live source"
+                        value=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| format!(
+                                    "{}×{} {}",
+                                    tc.source_width,
+                                    tc.source_height,
+                                    tc.source_codec.unwrap_or_default().to_uppercase()
+                                ))
+                                .unwrap_or_else(|| "—".to_owned())
+                        }
+                        detail=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| format!(
+                                    "decoded {} · {:.2} fps",
+                                    tc.decoded_frames,
+                                    tc.frame_rate_millihertz as f64 / 1_000.0
+                                ))
+                                .unwrap_or_else(|| "waiting for video".to_owned())
+                        }
+                    />
+                    <SummaryCard
+                        label="Transcoded outputs"
+                        value=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| {
+                                    let active = tc.renditions.iter().filter(|r| r.active).count();
+                                    format!("{active} / {} active", tc.renditions.len())
+                                })
+                                .unwrap_or_else(|| "—".to_owned())
+                        }
+                        detail=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| format!(
+                                    "encoded {} · audio_drop {}",
+                                    tc.encoded_frames,
+                                    tc.dropped_audio_frames
+                                ))
+                                .unwrap_or_else(|| "no ladder reported".to_owned())
+                        }
+                    />
+                    <SummaryCard
+                        label="Live latency (min/med/max)"
+                        value=latency_summary
+                        detail=move || {
+                            contrib.get()
+                                .and_then(|c| c.transcoder)
+                                .map(|tc| {
+                                    match tc.last_error {
+                                        Some(err) => format!("errors={} ({err})", tc.errors),
+                                        None => format!("errors={} · sessions={}", tc.errors, tc.sessions_started),
+                                    }
+                                })
+                                .unwrap_or_else(|| "0 errors".to_owned())
+                        }
+                    />
+                </div>
+
+                <Show when=move || mode.get() == ObserverMode::Grid>
+                    <div class="observer-grid">
+                        <For
+                            each=move || visible_feeds.get()
+                            key=|f| format!("{}:{}", f.id, f.height)
+                            let(feed)
+                        >
+                            {
+                                let feed_id = feed.id.clone();
+                                let id_focus = feed_id.clone();
+                                let id_focus_cls = feed_id.clone();
+                                let id_mute = feed_id.clone();
+                                let id_mute_lbl = feed_id.clone();
+                                let id_live = feed_id.clone();
+                                let id_badge = feed_id.clone();
+                                let id_res = feed_id.clone();
+                                let id_lat = feed_id.clone();
+                                let id_buf = feed_id.clone();
+                                let id_err = feed_id.clone();
+                                let id_frm = feed_id.clone();
+                                let is_source = feed.role == "source";
+                                let target_tag = format!(
+                                    "stream {} · {}×{} · {}",
+                                    feed.id,
+                                    feed.width,
+                                    feed.height,
+                                    format_mbps(feed.avg_bps)
+                                );
+                                let video_el_id = format!("nt-obs-vid-{}", feed.id);
+
+                                view! {
+                                    <article class=move || {
+                                        let mut cls = String::from("observer-card");
+                                        if is_source { cls.push_str(" is-source"); }
+                                        if focused_id.get().as_deref() == Some(id_focus_cls.as_str()) {
+                                            cls.push_str(" is-focused");
+                                        }
+                                        cls
+                                    }>
+                                        <div class="observer-card-head">
+                                            <div class="observer-card-title">
+                                                <strong>{feed.label.clone()}</strong>
+                                            </div>
+                                            <span class="observer-card-tag">{target_tag}</span>
+                                        </div>
+                                        <div class="observer-video-wrap">
+                                            <video id=video_el_id muted autoplay playsinline></video>
+                                            <div class=move || {
+                                                let m = metrics_for(&id_badge);
+                                                let tone = match m {
+                                                    Some(ref s) if s.playing => latency_tone(s.latency_ms),
+                                                    _ => "warn",
+                                                };
+                                                format!("observer-badge {tone}")
+                                            }>
+                                                {move || match metrics_for(&feed_id) {
+                                                    Some(s) if s.playing => format!(
+                                                        "{}×{} · {}",
+                                                        s.width,
+                                                        s.height,
+                                                        s.latency_ms.map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())
+                                                    ),
+                                                    Some(s) => s.status,
+                                                    None => "connecting…".to_owned(),
+                                                }}
+                                            </div>
+                                        </div>
+                                        <div class="observer-metrics">
+                                            <div>
+                                                <span>"DECODED"</span>
+                                                <strong>{move || match metrics_for(&id_res) {
+                                                    Some(s) if s.width > 0 => format!("{}×{}", s.width, s.height),
+                                                    _ => "waiting…".to_owned(),
+                                                }}</strong>
+                                            </div>
+                                            <div>
+                                                <span>"LATENCY"</span>
+                                                <strong>{move || metrics_for(&id_lat).and_then(|s| s.latency_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</strong>
+                                            </div>
+                                            <div>
+                                                <span>"BUFFER"</span>
+                                                <strong>{move || metrics_for(&id_buf).and_then(|s| s.buffer_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</strong>
+                                            </div>
+                                            <div>
+                                                <span>"FRAMES"</span>
+                                                <strong>{move || {
+                                                    all_feeds.get()
+                                                        .into_iter()
+                                                        .find(|x| x.id == id_frm)
+                                                        .map(|x| x.frames.to_string())
+                                                        .unwrap_or_else(|| "—".to_owned())
+                                                }}</strong>
+                                            </div>
+                                        </div>
+                                        <div class="observer-card-foot">
+                                            <span class="observer-path">
+                                                {move || match metrics_for(&id_err).and_then(|s| s.error) {
+                                                    Some(err) => format!("err: {err}"),
+                                                    None => format!("/live/{}/stream.m3u8", feed.id),
+                                                }}
+                                            </span>
+                                            <div class="observer-mini-actions">
+                                                <button on:click=move |_| {
+                                                    let cur = focused_id.get_untracked();
+                                                    if cur.as_deref() == Some(id_focus.as_str()) {
+                                                        set_focused_id.set(None);
+                                                    } else {
+                                                        set_focused_id.set(Some(id_focus.clone()));
+                                                    }
+                                                }>"Focus"</button>
+                                                <button on:click=move |_| { let _ = js_observer_toggle_mute(&id_mute); }>
+                                                    {move || if metrics_for(&id_mute_lbl).map(|s| s.muted).unwrap_or(true) { "Unmute" } else { "Mute" }}
+                                                </button>
+                                                <button on:click=move |_| { let _ = js_observer_resync(Some(&id_live)); }>"Live"</button>
+                                            </div>
+                                        </div>
+                                    </article>
+                                }
+                            }
+                        </For>
+                    </div>
+                </Show>
+
+                <Show when=move || mode.get() == ObserverMode::Abr>
+                    <div class="observer-abr-grid">
+                        <section class="data-panel">
+                            <PanelTitle title="Adaptive Master Playlist" detail="Live ABR playback of /live/1/master.m3u8" />
+                            <div class="observer-video-wrap observer-abr-video">
+                                <video id="nt-observer-abr-video" muted autoplay playsinline controls></video>
+                            </div>
+                            <div class="observer-metrics">
+                                <div>
+                                    <span>"LEVEL"</span>
+                                    <strong>{move || metrics.get().abr.map(|a| a.level_label).unwrap_or_else(|| "auto".to_owned())}</strong>
+                                </div>
+                                <div>
+                                    <span>"DECODED"</span>
+                                    <strong>{move || metrics.get().abr.filter(|a| a.width > 0).map(|a| format!("{}×{}", a.width, a.height)).unwrap_or_else(|| "—".to_owned())}</strong>
+                                </div>
+                                <div>
+                                    <span>"LATENCY"</span>
+                                    <strong>{move || metrics.get().abr.and_then(|a| a.latency_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</strong>
+                                </div>
+                                <div>
+                                    <span>"BUFFER"</span>
+                                    <strong>{move || metrics.get().abr.and_then(|a| a.buffer_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</strong>
+                                </div>
+                            </div>
+                            <div class="observer-level-pills">
+                                <button
+                                    class=move || if metrics.get().abr.map(|a| a.current_level).unwrap_or(-1) < 0 { "action-button" } else { "action-button paused" }
+                                    on:click=move |_| { let _ = js_observer_set_abr_level(-1); }
+                                >"Auto ABR"</button>
+                                <For
+                                    each=move || metrics.get().abr.map(|a| a.levels).unwrap_or_default()
+                                    key=|lvl| lvl.index
+                                    let(lvl)
+                                >
+                                    <button
+                                        class="action-button"
+                                        on:click=move |_| { let _ = js_observer_set_abr_level(lvl.index); }
+                                    >{format!("{}p · {}", lvl.height, format_mbps(lvl.bitrate))}</button>
+                                </For>
+                            </div>
+                        </section>
+
+                        <section class="data-panel">
+                            <div class="observer-m3u8-head">
+                                <PanelTitle title="Live master.m3u8" detail="Multivariant playlist served by edge" />
+                                <button class="action-button" on:click=move |_| fetch_master_m3u8()>"Refresh"</button>
+                            </div>
+                            <pre class="observer-m3u8-pre">{move || master_m3u8.get()}</pre>
+                        </section>
+                    </div>
+                </Show>
+
+                <section class="data-panel table-panel">
+                    <PanelTitle
+                        title="All versions & live latency"
+                        detail="Hardware transcoder ladder joined with live browser decoder telemetry"
+                    />
+                    <div class="table-shell">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>"Stream"</th>
+                                    <th>"Role"</th>
+                                    <th>"Target"</th>
+                                    <th>"Decoded"</th>
+                                    <th>"Bitrate"</th>
+                                    <th>"Latency"</th>
+                                    <th>"Buffer"</th>
+                                    <th>"Frames"</th>
+                                    <th>"Dropped"</th>
+                                    <th>"State"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <For
+                                    each=move || all_feeds.get()
+                                    key=|f| f.id.clone()
+                                    let(feed)
+                                >
+                                    {
+                                        let id_dec = feed.id.clone();
+                                        let id_lat = feed.id.clone();
+                                        let id_buf = feed.id.clone();
+                                        let id_drp = feed.id.clone();
+                                        let id_st = feed.id.clone();
+                                        let id_frm = feed.id.clone();
+                                        let active_flag = feed.active;
+                                        view! {
+                                            <tr>
+                                                <td class="strong-cell">{feed.id.clone()}</td>
+                                                <td>{feed.role.clone()}</td>
+                                                <td class="mono-cell">{format!("{}×{}", feed.width, feed.height)}</td>
+                                                <td class="mono-cell">{move || match metrics_for(&id_dec) {
+                                                    Some(s) if s.width > 0 => format!("{}×{}", s.width, s.height),
+                                                    Some(_) => "waiting…".to_owned(),
+                                                    None => "filtered (UI)".to_owned(),
+                                                }}</td>
+                                                <td class="mono-cell">{format!("{} / {}", format_mbps(feed.avg_bps), format_mbps(feed.peak_bps))}</td>
+                                                <td class="mono-cell">{move || metrics_for(&id_lat).and_then(|s| s.latency_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td class="mono-cell">{move || metrics_for(&id_buf).and_then(|s| s.buffer_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td class="mono-cell">{move || {
+                                                    all_feeds.get()
+                                                        .into_iter()
+                                                        .find(|x| x.id == id_frm)
+                                                        .map(|x| x.frames.to_string())
+                                                        .unwrap_or_else(|| "—".to_owned())
+                                                }}</td>
+                                                <td class="mono-cell">{move || metrics_for(&id_drp).map(|s| s.dropped_frames.to_string()).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td>{move || match metrics_for(&id_st) {
+                                                    Some(s) if s.playing => view! { <StatePill state="live".to_owned() /> }.into_any(),
+                                                    Some(s) => view! { <StatePill state=s.status /> }.into_any(),
+                                                    None => view! { <StatePill state=if active_flag { "active".to_owned() } else { "idle".to_owned() } /> }.into_any(),
+                                                }}</td>
+                                            </tr>
+                                        }
+                                    }
+                                </For>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            </section>
         }
     }
 
