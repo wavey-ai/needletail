@@ -12,13 +12,14 @@
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use needletail_mission_control::cloud::{
-    api_url, parse_api_error, preset_topology, recommended_caps, topology_hourly_usd,
-    topology_node_count, ApiKeyCreateRequest, ApiKeyCreateResponse, ApiKeyItem,
-    BillingCheckoutRequest, BillingCheckoutResponse, BillingPortalRequest, BillingPortalResponse,
-    BillingStatusResponse, CloudAgent, CloudCreateRequest, CloudDeployRequest, CloudItem,
-    CloudPresetId, CloudProject, CloudScaleRequest, CloudTeardownRequest, ListEnvelope,
-    LoginRequest, MagicLinkPollBody, MagicLinkPollResponse, MagicLinkRequestBody,
-    MagicLinkRequestResponse, MeResponse, ProjectCreateRequest, SUPPORTED_REGIONS,
+    api_url, cloud_ui_url_for_slug, parse_api_error, preset_topology, recommended_caps,
+    topology_hourly_usd, topology_node_count, ApiKeyCreateRequest, ApiKeyCreateResponse,
+    ApiKeyItem, BillingCheckoutRequest, BillingCheckoutResponse, BillingPortalRequest,
+    BillingPortalResponse, BillingStatusResponse, CloudAgent, CloudCreateRequest,
+    CloudDeployRequest, CloudItem, CloudPresetId, CloudProject, CloudScaleRequest,
+    CloudTeardownRequest, ListEnvelope, LoginRequest, MagicLinkPollBody, MagicLinkPollResponse,
+    MagicLinkRequestBody, MagicLinkRequestResponse, MeResponse, ProjectCreateRequest,
+    DEFAULT_CLOUD_UI_URL, SUPPORTED_REGIONS,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen_futures::spawn_local;
@@ -27,6 +28,8 @@ use wasm_bindgen_futures::spawn_local;
 pub struct CloudSession {
     pub api_base: ReadSignal<String>,
     pub set_api_base: WriteSignal<String>,
+    pub cloud_ui_base: ReadSignal<String>,
+    pub set_cloud_ui_base: WriteSignal<String>,
     pub me: ReadSignal<Option<MeResponse>>,
     pub set_me: WriteSignal<Option<MeResponse>>,
     pub projects: ReadSignal<Vec<CloudProject>>,
@@ -47,8 +50,23 @@ pub struct CloudSession {
     pub set_busy: WriteSignal<bool>,
 }
 
+fn initial_cloud_ui_base() -> String {
+    if let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) {
+        for pair in search.trim_start_matches('?').split('&') {
+            if let Some(raw) = pair.strip_prefix("cloud_ui=") {
+                let decoded = raw.replace("%3A", ":").replace("%2F", "/");
+                if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                    return decoded.trim_end_matches('/').to_owned();
+                }
+            }
+        }
+    }
+    DEFAULT_CLOUD_UI_URL.to_owned()
+}
+
 pub fn create_cloud_session() -> CloudSession {
     let (api_base, set_api_base) = signal(String::new());
+    let (cloud_ui_base, set_cloud_ui_base) = signal(initial_cloud_ui_base());
     let (me, set_me) = signal(None::<MeResponse>);
     let (projects, set_projects) = signal(Vec::<CloudProject>::new());
     let (selected_project, set_selected_project) = signal(String::new());
@@ -62,6 +80,8 @@ pub fn create_cloud_session() -> CloudSession {
     CloudSession {
         api_base,
         set_api_base,
+        cloud_ui_base,
+        set_cloud_ui_base,
         me,
         set_me,
         projects,
@@ -1005,6 +1025,25 @@ pub fn AccountPage(session: CloudSession) -> impl IntoView {
                         on:input=move |ev| session.set_api_base.set(event_target_value(&ev))
                     />
                     <button class="action-button" on:click=move |_| refresh_cloud_session(session)>"Reconnect"</button>
+                </div>
+                <div class="cloud-form-grid" style="margin-top: 10px;">
+                    <label class="cloud-field">
+                        <span>"Wavey Cloud UI URL (for dashboard switcher)"</span>
+                        <div class="cloud-inline">
+                            <input
+                                class="cloud-input"
+                                placeholder="https://app.wavey.io"
+                                prop:value=move || session.cloud_ui_base.get()
+                                on:input=move |ev| session.set_cloud_ui_base.set(event_target_value(&ev))
+                            />
+                            <a
+                                class="action-button"
+                                href=move || cloud_ui_url_for_slug(&session.cloud_ui_base.get(), "account")
+                            >
+                                "Open Wavey Cloud UI ↗"
+                            </a>
+                        </div>
+                    </label>
                 </div>
                 {move || session.status_error.get().map(|err| view! {
                     <div class="cloud-banner bad">{err}</div>
