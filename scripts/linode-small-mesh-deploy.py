@@ -217,6 +217,19 @@ DEFAULT_SETTINGS = {
     # Playlist: "master:stream:peak bit/s:average bit/s:WIDTHxHEIGHT:frame
     # rate in mHz". The contributor receives each rendition as its own stream.
     "hls_renditions": [],
+    # Optional contributor SRT listener and adaptive transcoder settings (for
+    # example on a Linode NETINT Quadra VPU contributor).
+    "srt_bind": None,
+    "srt_latency_ms": 120,
+    "srt_passphrase": None,
+    "srt_expected_stream_id": None,
+    "transcode_renditions": [],
+    "transcode_backend": None,
+    "transcode_source_ingest": "auto",
+    "transcode_frame_rate_millihertz": 25000,
+    "transcode_derived_only": False,
+    "transcode_multicore_joint_mode": False,
+    "transcode_hardware_id": None,
     "telemetry_interval_ms": 1000,
     # Kernel settings of a node that serves readers. A reader far from its
     # cache gets a 4K playlist only when the cache finds the rate of the path
@@ -1425,6 +1438,8 @@ def send_pacing_of(settings: dict) -> int:
 def node_vcpus(node: dict) -> int | None:
     """vCPUs of a Linode type (g6-dedicated-2: 2, g6-nanode-1: 1); None for
     anything else, such as a node of the namespace lab."""
+    if isinstance(node.get("vcpus"), int) and node["vcpus"] > 0:
+        return node["vcpus"]
     match = re.match(r"^g[0-9]+-[a-z]+-([0-9]+)$", str(node.get("type") or ""))
     return int(match.group(1)) if match else None
 
@@ -2617,6 +2632,38 @@ def contributor_args(service: dict, settings: dict, node: dict | None = None) ->
         ]
         if observed.get("observed_at_unix_ms") is not None:
             args += [f"{prefix}-observed-at-unix-ms", str(observed["observed_at_unix_ms"])]
+    srt_bind = (node or {}).get("srt_bind") or settings.get("srt_bind")
+    if srt_bind:
+        args += [
+            "--srt-stream-id", "1",
+            "--srt-bind", str(srt_bind),
+            "--srt-latency-ms", str(int(settings.get("srt_latency_ms") or 120)),
+        ]
+        if settings.get("srt_passphrase"):
+            args += ["--srt-passphrase", str(settings["srt_passphrase"])]
+        if settings.get("srt_expected_stream_id"):
+            args += ["--srt-expected-stream-id", str(settings["srt_expected_stream_id"])]
+    renditions = (node or {}).get("transcode_renditions") or settings.get("transcode_renditions") or []
+    if renditions:
+        args += ["--transcode-rendition", ",".join(str(r) for r in renditions)]
+        backend = (node or {}).get("transcode_backend") or settings.get("transcode_backend")
+        if backend:
+            args += ["--transcode-backend", str(backend)]
+        source_ingest = (node or {}).get("transcode_source_ingest") or settings.get("transcode_source_ingest")
+        if source_ingest:
+            args += ["--transcode-source-ingest", str(source_ingest)]
+        fps_mhz = (node or {}).get("transcode_frame_rate_millihertz") or settings.get("transcode_frame_rate_millihertz")
+        if fps_mhz:
+            args += ["--transcode-frame-rate-millihertz", str(int(fps_mhz))]
+        if (node or {}).get("transcode_derived_only") or settings.get("transcode_derived_only"):
+            args += ["--transcode-derived-only"]
+        if (node or {}).get("transcode_multicore_joint_mode") or settings.get("transcode_multicore_joint_mode"):
+            args += ["--transcode-multicore-joint-mode"]
+        hw_id = (node or {}).get("transcode_hardware_id")
+        if hw_id is None:
+            hw_id = settings.get("transcode_hardware_id")
+        if hw_id is not None:
+            args += ["--transcode-hardware-id", str(int(hw_id))]
     extra = list(settings["extra_contributor_args"])
     if node:
         # What /api/node reports the contributor as: the node's own name

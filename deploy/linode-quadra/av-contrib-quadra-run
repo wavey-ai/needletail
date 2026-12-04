@@ -5,12 +5,20 @@ set -euo pipefail
 : "${NEEDLETAIL_QUADRA_MESH_MEDIA_FEC_TARGET:?missing NEEDLETAIL_QUADRA_MESH_MEDIA_FEC_TARGET}"
 : "${NEEDLETAIL_QUADRA_RENDITIONS:?missing NEEDLETAIL_QUADRA_RENDITIONS}"
 
+ingest_mode="${NEEDLETAIL_QUADRA_INGEST:-rist}"
+derived_only="${NEEDLETAIL_QUADRA_DERIVED_ONLY:-1}"
+backend="${NEEDLETAIL_QUADRA_BACKEND:-netint-quadra}"
+auto_probe="${NEEDLETAIL_QUADRA_AUTO_PROBE:-1}"
+multicore="${NEEDLETAIL_QUADRA_MULTICORE:-0}"
+
 source_stream_id="${NEEDLETAIL_QUADRA_SOURCE_STREAM_ID:-9001}"
 source_width="${NEEDLETAIL_QUADRA_SOURCE_WIDTH:-3840}"
 source_height="${NEEDLETAIL_QUADRA_SOURCE_HEIGHT:-2160}"
 frame_rate_millihertz="${NEEDLETAIL_QUADRA_FRAME_RATE_MILLIHERTZ:-25000}"
 queue_capacity="${NEEDLETAIL_QUADRA_QUEUE_CAPACITY:-256}"
 rist_bind="${NEEDLETAIL_QUADRA_RIST_BIND:-0.0.0.0:27000}"
+srt_bind="${NEEDLETAIL_QUADRA_SRT_BIND:-0.0.0.0:27001}"
+srt_latency_ms="${NEEDLETAIL_QUADRA_SRT_LATENCY_MS:-120}"
 
 for value_name in \
   source_stream_id \
@@ -25,6 +33,43 @@ for value_name in \
   }
 done
 
+[[ "${srt_latency_ms}" =~ ^[0-9]+$ ]] || {
+  echo "NEEDLETAIL_QUADRA_SRT_LATENCY_MS must be a non-negative integer" >&2
+  exit 2
+}
+
+case "${ingest_mode}" in
+  rist|srt|both) ;;
+  *)
+    echo "NEEDLETAIL_QUADRA_INGEST must be rist, srt, or both" >&2
+    exit 2
+    ;;
+esac
+
+case "${derived_only}" in
+  0|1) ;;
+  *)
+    echo "NEEDLETAIL_QUADRA_DERIVED_ONLY must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+
+case "${auto_probe}" in
+  0|1) ;;
+  *)
+    echo "NEEDLETAIL_QUADRA_AUTO_PROBE must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+
+case "${multicore}" in
+  0|1) ;;
+  *)
+    echo "NEEDLETAIL_QUADRA_MULTICORE must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+
 args=(
   /usr/local/bin/av-contrib
   --cert /etc/needletail/tls/fullchain.pem
@@ -33,18 +78,57 @@ args=(
   --mesh-fec-target "${NEEDLETAIL_QUADRA_MESH_FEC_TARGET}"
   --mesh-media-fec-target "${NEEDLETAIL_QUADRA_MESH_MEDIA_FEC_TARGET}"
   --stream-id "${source_stream_id}"
-  --rist-stream-id "${source_stream_id}"
-  --rist-bind "${rist_bind}"
   --fmp4-part-ms "${NEEDLETAIL_QUADRA_FMP4_PART_MS:-50}"
   --wall-clock-estimated-error-ms "${NEEDLETAIL_CLOCK_ERROR_MS:-5}"
   --relay-local-id "${NEEDLETAIL_NODE_ID:-contrib-quadra-london}"
-  --quadra-derived-only
+  --transcode-backend "${backend}"
   --quadra-rendition "${NEEDLETAIL_QUADRA_RENDITIONS}"
   --quadra-source-width "${source_width}"
   --quadra-source-height "${source_height}"
   --quadra-frame-rate-millihertz "${frame_rate_millihertz}"
   --quadra-queue-capacity "${queue_capacity}"
 )
+
+if [[ "${ingest_mode}" == "rist" || "${ingest_mode}" == "both" ]]; then
+  args+=(
+    --rist-stream-id "${source_stream_id}"
+    --rist-bind "${rist_bind}"
+  )
+fi
+
+if [[ "${ingest_mode}" == "srt" || "${ingest_mode}" == "both" ]]; then
+  args+=(
+    --srt-stream-id "${source_stream_id}"
+    --srt-bind "${srt_bind}"
+    --srt-latency-ms "${srt_latency_ms}"
+  )
+  if [[ -n "${NEEDLETAIL_QUADRA_SRT_PASSPHRASE:-}" ]]; then
+    args+=(--srt-passphrase "${NEEDLETAIL_QUADRA_SRT_PASSPHRASE}")
+  fi
+  if [[ -n "${NEEDLETAIL_QUADRA_SRT_EXPECTED_STREAM_ID:-}" ]]; then
+    args+=(--srt-expected-stream-id "${NEEDLETAIL_QUADRA_SRT_EXPECTED_STREAM_ID}")
+  fi
+fi
+
+if [[ "${ingest_mode}" == "rist" ]]; then
+  args+=(--transcode-source-ingest rist)
+elif [[ "${ingest_mode}" == "srt" ]]; then
+  args+=(--transcode-source-ingest srt)
+else
+  args+=(--transcode-source-ingest auto)
+fi
+
+if [[ "${derived_only}" == "1" ]]; then
+  args+=(--quadra-derived-only)
+fi
+
+if [[ "${auto_probe}" == "0" ]]; then
+  args+=(--transcode-no-auto-probe)
+fi
+
+if [[ "${multicore}" == "1" ]]; then
+  args+=(--quadra-multicore-joint-mode)
+fi
 
 if [[ -n "${NEEDLETAIL_QUADRA_HARDWARE_ID:-}" ]]; then
   [[ "${NEEDLETAIL_QUADRA_HARDWARE_ID}" =~ ^-?[0-9]+$ ]] || {
