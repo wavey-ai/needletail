@@ -156,7 +156,10 @@ RUN_ID = re.compile(r"[a-z0-9]{1,24}")
 DEADLINE_TAG = "needletail-deadline:"
 # The owner, 21 November 2026: "do not use shared instances". Every node of a
 # lab is a dedicated-CPU plan. A shared plan (nanode, standard) is refused.
+# Contributor/transcoder nodes explicitly marked `"vpu": true` may also use
+# Linode's dedicated-hardware VPU (`accelerated`, e.g. NETINT Quadra) plans.
 ALLOWED_CLASSES = {"dedicated"}
+VPU_ALLOWED_CLASSES = {"accelerated"}
 # The watchdog's deadline is when the lab must be gone, not when deleting
 # starts: Linode bills every started hour, so the watchdog starts `down`
 # this long before it (deleting in parallel), polling this often.
@@ -476,8 +479,9 @@ def topology_cost(topology: dict, types: dict, regions: dict,
     addresses: set[tuple[str, str]] = set()
     for node in topology["nodes"]:
         plan = types.get(node["type"])
-        if plan is None or plan["class"] not in ALLOWED_CLASSES:
-            problems.append(f"{node['name']}: {node['type']} is not a dedicated-CPU plan; "
+        allowed = ALLOWED_CLASSES | (VPU_ALLOWED_CLASSES if node.get("vpu") else set())
+        if plan is None or plan["class"] not in allowed:
+            problems.append(f"{node['name']}: {node['type']} is not an allowed dedicated/VPU plan; "
                             "shared instances are not used")
             continue
         region = regions.get(node["region"])

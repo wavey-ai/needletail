@@ -1,0 +1,62 @@
+{
+  "description": "Single-region NETINT Quadra VPU contributor (SRT + RIST) feeding a dedicated-CPU Needletail mesh for ABR qualification.",
+  "image": "linode/debian13",
+  "nodes": [
+    {
+      "name": "contrib-vpu-lon",
+      "role": "contributor",
+      "vpu": true,
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g1-accelerated-netint-vpu-t1u1-s",
+      "vlan_ipv4": "10.77.1.5/24",
+      "srt_bind": "0.0.0.0:27001",
+      "transcode_backend": "netint-quadra",
+      "transcode_source_ingest": "auto",
+      "transcode_renditions": [
+        "101:1920x1080:7000000:8000000",
+        "102:1280x720:3500000:4000000",
+        "103:854x480:1500000:2000000"
+      ]
+    },
+    {
+      "name": "relay-primary",
+      "role": "backbone",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.77.1.6/24"
+    },
+    {
+      "name": "relay-secondary",
+      "role": "backbone",
+      "site": "amsterdam",
+      "region": "nl-ams",
+      "type": "g6-dedicated-2"
+    },
+    {
+      "name": "lon-dist-a",
+      "role": "distributor",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.77.1.11/24"
+    },
+    {
+      "name": "lon-edge-1",
+      "role": "edge",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-2",
+      "vlan_ipv4": "10.77.1.21/24"
+    },
+    {
+      "name": "lon-load",
+      "role": "load",
+      "site": "london",
+      "region": "gb-lon",
+      "type": "g6-dedicated-4",
+      "vlan_ipv4": "10.77.1.31/24"
+    }
+  ]
+}
