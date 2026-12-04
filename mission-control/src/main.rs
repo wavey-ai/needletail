@@ -1,5 +1,11 @@
 #[cfg(target_arch = "wasm32")]
+mod cloud_views;
+
+#[cfg(target_arch = "wasm32")]
 mod app {
+    use crate::cloud_views::{
+        create_cloud_session, refresh_cloud_session, AccountPage, DeployPage, KeysPage,
+    };
     use gloo_net::http::Request;
     use gloo_timers::callback::{Interval, Timeout};
     use leptos::{mount::mount_to_body, prelude::*};
@@ -75,6 +81,9 @@ mod app {
         Routes,
         Performance,
         Activity,
+        Deploy,
+        Keys,
+        Account,
     }
 
     impl Page {
@@ -88,6 +97,9 @@ mod app {
                 "routes" => Self::Routes,
                 "performance" => Self::Performance,
                 "activity" => Self::Activity,
+                "deploy" => Self::Deploy,
+                "keys" => Self::Keys,
+                "account" => Self::Account,
                 _ => Self::Overview,
             }
         }
@@ -103,6 +115,9 @@ mod app {
                 Self::Routes => "routes",
                 Self::Performance => "performance",
                 Self::Activity => "activity",
+                Self::Deploy => "deploy",
+                Self::Keys => "keys",
+                Self::Account => "account",
             }
         }
 
@@ -117,6 +132,9 @@ mod app {
                 Self::Routes => "Routes",
                 Self::Performance => "Performance",
                 Self::Activity => "Alerts and activity",
+                Self::Deploy => "Provision & clouds",
+                Self::Keys => "API keys & access",
+                Self::Account => "Account & billing",
             }
         }
     }
@@ -234,6 +252,8 @@ mod app {
         let (edge_counters, set_edge_counters) = signal(None::<EdgeCounters>);
         let (rates, set_rates) = signal(TrafficRates::default());
         let (rate_history, set_rate_history) = signal(Vec::<TrafficRates>::new());
+        let cloud_session = create_cloud_session();
+        refresh_cloud_session(cloud_session);
 
         if let Some(window) = web_sys::window() {
             let on_hash_change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
@@ -447,6 +467,36 @@ mod app {
                         <span class="nav-section-label">"TELEMETRY"</span>
                         <NavItem target=Page::Performance current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
                         <NavItem target=Page::Activity current=page set_current=set_page badge=alert_badge_text badge_tone=alert_badge_tone />
+                        <span class="nav-section-label">"CLOUD CONTROL"</span>
+                        <NavItem
+                            target=Page::Deploy
+                            current=page
+                            set_current=set_page
+                            badge=move || {
+                                let n = cloud_session.clouds.get().len();
+                                if n > 0 { n.to_string() } else { String::new() }
+                            }
+                            badge_tone=|| ""
+                        />
+                        <NavItem
+                            target=Page::Keys
+                            current=page
+                            set_current=set_page
+                            badge=move || {
+                                let n = cloud_session.keys.get().iter().filter(|k| k.revoked_at.is_none()).count();
+                                if n > 0 { n.to_string() } else { String::new() }
+                            }
+                            badge_tone=|| ""
+                        />
+                        <NavItem
+                            target=Page::Account
+                            current=page
+                            set_current=set_page
+                            badge=move || {
+                                if cloud_session.me.get().is_some() { "on".to_owned() } else { String::new() }
+                            }
+                            badge_tone=move || if cloud_session.me.get().is_some() { "healthy" } else { "" }
+                        />
                     </nav>
 
                     <div class="sidebar-feeds">
@@ -516,6 +566,15 @@ mod app {
                             Page::Activity => view! {
                                 <ActivityPage contrib edge />
                             }.into_any(),
+                            Page::Deploy => view! {
+                                <DeployPage session=cloud_session />
+                            }.into_any(),
+                            Page::Keys => view! {
+                                <KeysPage session=cloud_session />
+                            }.into_any(),
+                            Page::Account => view! {
+                                <AccountPage session=cloud_session />
+                            }.into_any(),
                         }}
                     </main>
                 </div>
@@ -535,6 +594,9 @@ mod app {
             Page::Routes => "M6 6h.01M18 6h.01M18 18h.01M6 6l6 6 6-6M12 12l6 6",
             Page::Performance => "M3 17l5-6 4 3 6-8 3 4",
             Page::Activity => "M12 9v4m0 4h.01M10.3 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
+            Page::Deploy => "M6.5 19a4.5 4.5 0 0 1-.42-8.98 6 6 0 0 1 11.73-1.4A4.5 4.5 0 0 1 18.5 19H6.5z",
+            Page::Keys => "M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4",
+            Page::Account => "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
         };
         view! {
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

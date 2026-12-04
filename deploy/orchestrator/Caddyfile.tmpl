@@ -1,0 +1,28 @@
+# Managed by scripts/linode-orchestrator-bootstrap.py
+# Hosts the Needletail Leptos Operations & Control UI (mission-control/dist)
+# with automatic TLS, same-origin /api/mesh (local operations collector over
+# WireGuard 10.100.0.0/24), and same-origin /v1/* proxy to api.wavey.io.
+
+{domain} {
+    encode zstd gzip
+
+    # Live operations telemetry snapshot from local needletail-operations-collector
+    handle /api/mesh* {
+        reverse_proxy 127.0.0.1:{collector_port}
+    }
+
+    # Same-origin proxy to Wavey Cloud control API (Zeroth auth, clouds, keys, billing)
+    handle /v1/* {
+        reverse_proxy {cloud_api_upstream} {
+            header_up Host {upstream_hostport}
+            header_up X-Forwarded-Host {host}
+        }
+    }
+
+    # Hosted Leptos WASM SPA
+    handle {
+        root * {ui_dist_dir}
+        try_files {path} /index.html
+        file_server
+    }
+}

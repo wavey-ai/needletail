@@ -110,6 +110,7 @@ import egress_plan  # noqa: E402
 import mesh_ops  # noqa: E402
 import run_archive  # noqa: E402
 import small_mesh_common as common  # noqa: E402
+import wg_mgmt  # noqa: E402
 
 SETTINGS_FILE = common.ARTIFACT_DIR / "settings.json"
 # Version 2: parts are the smallest frame by default and given in µs, samples
@@ -899,6 +900,11 @@ DEFAULT_SETTINGS = {
     # root). "unchanged" (the default) renders nothing; going back to it
     # leaves what was written until the next boot.
     "transparent_hugepage": "unchanged",
+    # WireGuard private management subnet (10.100.0.0/24) rooted at the
+    # orchestration Linode: when enabled, av-mesh binds admin/ops endpoints
+    # exclusively to <wg_ipv4>:<admin_bind_port> (never on public eth0).
+    "wg_mgmt_enabled": False,
+    "admin_bind_port": wg_mgmt.ADMIN_BIND_PORT_DEFAULT,
     # {node: {setting: value}}: settings of one node's render and units only
     # (D 2.9), for the node-local settings of NODE_SETTINGS.
     "node_overrides": {},
@@ -2456,6 +2462,9 @@ def common_mesh_args(node: dict, settings: dict, state: dict) -> list[str]:
                          f"{region}=https://{other['public_ipv4']}:{HTTP_PORT}"]
     if settings["response_ms"]:
         args += ["--response-ms", str(settings["response_ms"])]
+    if settings.get("wg_mgmt_enabled") and node.get("wg_ipv4"):
+        admin_port = whole(settings.get("admin_bind_port", wg_mgmt.ADMIN_BIND_PORT_DEFAULT), "admin_bind_port")
+        args += binary_takes("av-mesh", ["--admin-bind", f"{node['wg_ipv4']}:{admin_port}"])
     if node["role"] in ("distributor", "edge"):
         for mate in sorted(site_mates, key=lambda item: item["name"]):
             mate_ip = mate.get("vlan_ipv4") or mate["public_ipv4"]
@@ -8725,7 +8734,76 @@ def build_parser() -> argparse.ArgumentParser:
                          help="the bound of the nodes' pulls, together, from collect's start "
                               "(each node is moved into the archive as its pull ends)")
     collect.set_defaults(handler=command_collect)
+    wg_sync = sub.add_parser("wg-sync", help="bootstrap WireGuard management peers (10.100.0.0/24) "
+                                             "and write collector targets + SSH config")
+    wg_sync.add_argument("--hub-public-ip", required=True, help="Orchestrator public IPv4")
+    wg_sync.add_argument("--hub-pubkey-file", default="/etc/wireguard/hub.pub")
+    wg_sync.add_argument("--hub-privkey-file", default="/etc/wireguard/hub.key")
+    wg_sync.add_argument("--hub-conf", default="/etc/wireguard/wg0.conf")
+    wg_sync.add_argument("--wg-subnet", default=wg_mgmt.WG_SUBNET_DEFAULT)
+    wg_sync.add_argument("--wg-hub-ip", default=wg_mgmt.WG_HUB_IP_DEFAULT)
+    wg_sync.add_argument("--wg-port", type=int, default=wg_mgmt.WG_LISTEN_PORT_DEFAULT)
+    wg_sync.add_argument("--admin-port", type=int, default=wg_mgmt.ADMIN_BIND_PORT_DEFAULT)
+    wg_sync.add_argument("--collector-targets", default="/etc/needletail/collector-targets.json")
+    wg_sync.add_argument("--ssh-config", default=str(pathlib.Path.home() / ".ssh" / "config.d" / "needletail-wg.conf"))
+    wg_sync.add_argument("--apply-hub", action="store_true", help="Restart wg-quick@wg0 after writing hub conf")
+    wg_sync.set_defaults(handler=command_wg_sync)
     return parser
+
+
+def command_wg_sync(args: argparse.Namespace) -> None:
+    """Assign deterministic 10.100.0.x management IPs, bootstrap WireGuard on
+    each mesh node, refresh the hub wg0.conf, and write collector targets + SSH
+    config."""
+    state = common.load_state(args.state)
+    nodes = {name: node for name, node in state.get("nodes", {}).items() if not node.get("slot")}
+    existing = {name: node.get("wg_ipv4", "") for name, node in nodes.items() if node.get("wg_ipv4")}
+    allocated = wg_mgmt.allocate_wg_ips(nodes.keys(), existing=existing, subnet=args.wg_subnet)
+    for name, wg_ip in allocated.items():
+        state["nodes"][name]["wg_ipv4"] = wg_ip
+
+    hub_pub = pathlib.Path(args.hub_pubkey_file).read_text(encoding="utf-8").strip()
+    hub_priv = pathlib.Path(args.hub_privkey_file).read_text(encoding="utf-8").strip()
+    hub_endpoint = f"{args.hub_public_ip}:{args.wg_port}"
+
+    peers: list[dict] = []
+    for name in sorted(nodes):
+        node = state["nodes"][name]
+        peer_pub = wg_mgmt.bootstrap_peer_over_ssh(
+            node,
+            node["wg_ipv4"],
+            hub_pub,
+            hub_endpoint,
+            ssh_run=lambda n, cmd: common.ssh(n, cmd, capture=True),
+            subnet=args.wg_subnet,
+        )
+        node["wg_public_key"] = peer_pub
+        peers.append({
+            "name": name,
+            "region": node.get("region"),
+            "role": node.get("role"),
+            "wg_ipv4": node["wg_ipv4"],
+            "public_key": peer_pub,
+        })
+
+    hub_conf = wg_mgmt.render_hub_config(hub_priv, peers, hub_ip=args.wg_hub_ip, listen_port=args.wg_port)
+    wg_mgmt.write_hub_config_atomic(pathlib.Path(args.hub_conf), hub_conf)
+    if args.apply_hub:
+        subprocess.run(["systemctl", "restart", "wg-quick@wg0"], check=True)
+
+    targets = wg_mgmt.render_collector_targets(state["nodes"], admin_port=args.admin_port)
+    targets_path = pathlib.Path(args.collector_targets)
+    targets_path.parent.mkdir(parents=True, exist_ok=True)
+    targets_path.write_text(json.dumps(targets, indent=2) + "\n", encoding="utf-8")
+
+    if args.ssh_config:
+        ssh_path = pathlib.Path(args.ssh_config)
+        ssh_path.parent.mkdir(parents=True, exist_ok=True)
+        ssh_path.write_text(wg_mgmt.render_ssh_config(state["nodes"]), encoding="utf-8")
+
+    state_path = pathlib.Path(args.state)
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    print(f"wg-sync: configured {len(peers)} peers on {args.wg_subnet}; wrote {targets_path}")
 
 
 def main() -> None:
