@@ -314,8 +314,13 @@
     </div>
     <div class="controls">
       <div class="seg" role="tablist">
-        <button id="tab-grid" class="active">All Versions (11)</button>
+        <button id="tab-grid" class="active">Live Grid</button>
         <button id="tab-abr">ABR Master</button>
+      </div>
+      <div class="seg" title="Choose which resolutions to decode in the browser (Quadra still transcodes all 10)">
+        <button id="flt-thumbs" class="active">Thumbs ≤576p</button>
+        <button id="flt-720">≤720p</button>
+        <button id="flt-all">All (incl 4K/HD)</button>
       </div>
       <div class="seg" id="ingest-switcher" style="display:none;">
         <button id="btn-srt" title="Switch live 4K sender to SRT (UDP 27001)">Ingest: SRT</button>
@@ -448,8 +453,19 @@
       streamPortBase: null,
       streamPortCount: 0,
       engine: "hlsjs", // "hlsjs" | "native"
+      filter: "thumbs", // "thumbs" (<=576p) | "720" (<=720p) | "all"
       gridBuilt: false,
     };
+
+    function visibleFeedsFor(feeds) {
+      if (state.filter === "thumbs") {
+        return feeds.filter((f) => f.role !== "source" && f.height <= 576);
+      }
+      if (state.filter === "720") {
+        return feeds.filter((f) => f.role !== "source" && f.height <= 720);
+      }
+      return feeds;
+    }
 
     function clientLog(msg) {
       try {
@@ -568,7 +584,8 @@
       }
       state.players.clear();
 
-      feeds.forEach((f, idx) => {
+      const visible = visibleFeedsFor(feeds);
+      visible.forEach((f, idx) => {
         const card = document.createElement("article");
         card.className = "card" + (f.role === "source" ? " source" : "");
         card.id = `card-${f.id}`;
@@ -613,7 +630,8 @@
           dropped: 0,
           error: null,
         };
-        const url = streamUrlFor(idx, `/live/${f.id}/stream.m3u8`);
+        const slot = feeds.findIndex((x) => x.id === f.id);
+        const url = streamUrlFor(slot >= 0 ? slot : idx, `/live/${f.id}/stream.m3u8`);
         state.players.set(f.id, entry);
         setTimeout(() => {
           if (state.players.get(f.id) !== entry) return;
@@ -787,7 +805,26 @@
 
       for (const f of state.feeds) {
         const entry = state.players.get(f.id);
-        if (!entry) continue;
+        const tcInfo = tcById.get(f.id);
+        const frameCount = f.role === "source"
+          ? (state.contribStatus?.transcoder?.decoded_frames ?? "—")
+          : (tcInfo?.encoded_frames ?? "—");
+
+        if (!entry) {
+          rowsHtml += `<tr style="opacity:0.65;">
+            <td>${f.id}</td>
+            <td>${f.role}</td>
+            <td>${f.width}×${f.height}</td>
+            <td>hidden (UI filter)</td>
+            <td>${fmtMbps(f.avg)} / ${fmtMbps(f.peak)}</td>
+            <td>—</td>
+            <td>—</td>
+            <td>${typeof frameCount === "number" ? frameCount.toLocaleString() : frameCount}</td>
+            <td>—</td>
+            <td>${tcInfo?.active || f.role === "source" ? "transcoding" : "idle"}</td>
+          </tr>`;
+          continue;
+        }
         const v = entry.video;
         const hls = entry.hls;
         let latMs = NaN;
@@ -804,11 +841,6 @@
         const dropped = q ? q.droppedVideoFrames : 0;
         const playing = v.readyState >= 2 && !v.paused && v.videoWidth > 0;
         if (playing && Number.isFinite(latMs)) latencies.push(latMs);
-
-        const tcInfo = tcById.get(f.id);
-        const frameCount = f.role === "source"
-          ? (state.contribStatus?.transcoder?.decoded_frames ?? "—")
-          : (tcInfo?.encoded_frames ?? "—");
 
         const resText = v.videoWidth > 0 ? `${v.videoWidth}×${v.videoHeight}` : "waiting…";
         const latClass = playing ? latencyClass(latMs) : "warn";
@@ -930,6 +962,17 @@
     }
     document.getElementById("eng-hlsjs").onclick = () => setEngine("hlsjs");
     document.getElementById("eng-native").onclick = () => setEngine("native");
+    function setFilter(flt) {
+      if (state.filter === flt) return;
+      state.filter = flt;
+      document.getElementById("flt-thumbs").classList.toggle("active", flt === "thumbs");
+      document.getElementById("flt-720").classList.toggle("active", flt === "720");
+      document.getElementById("flt-all").classList.toggle("active", flt === "all");
+      buildGrid(state.feeds.length ? state.feeds : DEFAULT_FEEDS);
+    }
+    document.getElementById("flt-thumbs").onclick = () => setFilter("thumbs");
+    document.getElementById("flt-720").onclick = () => setFilter("720");
+    document.getElementById("flt-all").onclick = () => setFilter("all");
     document.getElementById("btn-pause").onclick = () => {
       state.paused = !state.paused;
       document.getElementById("btn-pause").textContent = state.paused ? "Play All" : "Pause All";

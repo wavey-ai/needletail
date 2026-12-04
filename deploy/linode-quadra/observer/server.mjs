@@ -38,14 +38,50 @@ const CORS_HEADERS = {
 
 function sanitizePlaylist(text) {
   const nowYear = new Date().getUTCFullYear();
-  return text
-    .split(/\r?\n/)
-    .filter((line) => {
-      if (!line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) return true;
-      const m = line.match(/^#EXT-X-PROGRAM-DATE-TIME:(\d{4})-/);
-      if (!m) return false;
-      const yr = Number(m[1]);
-      return Number.isFinite(yr) && Math.abs(yr - nowYear) <= 1;
+  const lines = text.split(/\r?\n/).filter((line) => {
+    if (!line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) return true;
+    const m = line.match(/^#EXT-X-PROGRAM-DATE-TIME:(\d{4})-/);
+    if (!m) return false;
+    const yr = Number(m[1]);
+    return Number.isFinite(yr) && Math.abs(yr - nowYear) <= 1;
+  });
+
+  // RFC 8216bis §4.4.3.7: every EXT-X-PART DURATION must be <= PART-TARGET,
+  // and PART-HOLD-BACK must be >= 3 * PART-TARGET. Apple Native HLS rejects
+  // playlists where any part exceeds PART-TARGET even by 5ms.
+  let maxPart = 0;
+  let maxSeg = 0;
+  for (const line of lines) {
+    if (line.startsWith("#EXT-X-PART:")) {
+      const m = line.match(/DURATION=([0-9.]+)/);
+      if (m) maxPart = Math.max(maxPart, Number(m[1]));
+    } else if (line.startsWith("#EXTINF:")) {
+      const m = line.match(/^#EXTINF:([0-9.]+)/);
+      if (m) maxSeg = Math.max(maxSeg, Number(m[1]));
+    }
+  }
+
+  let effectivePartTarget = maxPart;
+  return lines
+    .map((line) => {
+      if (line.startsWith("#EXT-X-PART-INF:") && maxPart > 0) {
+        const m = line.match(/PART-TARGET=([0-9.]+)/);
+        const cur = m ? Number(m[1]) : 0;
+        effectivePartTarget = Math.max(cur, maxPart);
+        return line.replace(/PART-TARGET=[0-9.]+/, `PART-TARGET=${effectivePartTarget.toFixed(6)}`);
+      }
+      if (line.startsWith("#EXT-X-TARGETDURATION:") && maxSeg > 0) {
+        const cur = Number(line.split(":")[1] || 0);
+        const needed = Math.max(cur, Math.ceil(maxSeg));
+        return `#EXT-X-TARGETDURATION:${needed}`;
+      }
+      if (line.startsWith("#EXT-X-SERVER-CONTROL:") && effectivePartTarget > 0) {
+        const m = line.match(/PART-HOLD-BACK=([0-9.]+)/);
+        const cur = m ? Number(m[1]) : 0;
+        const needed = Math.max(cur, effectivePartTarget * 3.01);
+        return line.replace(/PART-HOLD-BACK=[0-9.]+/, `PART-HOLD-BACK=${needed.toFixed(6)}`);
+      }
+      return line;
     })
     .join("\n");
 }
