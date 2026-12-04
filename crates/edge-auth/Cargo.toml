@@ -1,0 +1,28 @@
+[package]
+name = "needletail-edge-auth"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+description = "Ultra-low-latency fast-MAC capability verification, 1s ArcSwap revocation/epoch sync, and authoritative per-tenant edge metering for Needletail"
+repository = "https://github.com/wavey-ai/needletail"
+
+[features]
+default = []
+sync = ["dep:reqwest", "dep:tokio", "dep:tracing"]
+
+[dependencies]
+arc-swap = "1.7"
+base64 = "0.22"
+dashmap = "6"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+tokio = { version = "1.45", features = ["macros", "rt", "sync", "time"], optional = true }
+tracing = { version = "0.1", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
