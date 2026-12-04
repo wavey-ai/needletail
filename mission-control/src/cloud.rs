@@ -6,6 +6,29 @@ use serde::{Deserialize, Serialize};
 
 pub const MIN_PLAN: &str = "g6-dedicated-2";
 pub const CONTRIBUTOR_PLAN: &str = "g6-dedicated-4";
+pub const DEFAULT_CLOUD_UI_URL: &str = "https://app.wavey.io";
+
+/// Maps a Needletail Operations (Leptos) page slug to the equivalent Wavey
+/// Cloud React dashboard URL.
+pub fn cloud_ui_url_for_slug(base: &str, slug: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    let root = if trimmed.is_empty() {
+        DEFAULT_CLOUD_UI_URL
+    } else {
+        trimmed
+    };
+    let path = match slug {
+        "deploy" => "/deploy",
+        "keys" => "/keys",
+        "account" => "/settings",
+        "streams" => "/streams",
+        "nodes" => "/nodes",
+        "performance" => "/metrics",
+        "activity" => "/logs",
+        _ => "/",
+    };
+    format!("{root}{path}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudPresetId {
@@ -545,6 +568,14 @@ mod tests {
             api_url("https://api.wavey.io/", "/v1/me"),
             "https://api.wavey.io/v1/me"
         );
+        assert_eq!(cloud_ui_url_for_slug("", "deploy"), "https://app.wavey.io/deploy");
+        assert_eq!(cloud_ui_url_for_slug("http://localhost:5173/", "keys"), "http://localhost:5173/keys");
+        assert_eq!(cloud_ui_url_for_slug("", "account"), "https://app.wavey.io/settings");
+        assert_eq!(cloud_ui_url_for_slug("", "streams"), "https://app.wavey.io/streams");
+        assert_eq!(cloud_ui_url_for_slug("", "nodes"), "https://app.wavey.io/nodes");
+        assert_eq!(cloud_ui_url_for_slug("", "performance"), "https://app.wavey.io/metrics");
+        assert_eq!(cloud_ui_url_for_slug("", "activity"), "https://app.wavey.io/logs");
+        assert_eq!(cloud_ui_url_for_slug("", "overview"), "https://app.wavey.io/");
     }
 
     #[test]

@@ -11,13 +11,13 @@ mod app {
     use leptos::{mount::mount_to_body, prelude::*};
     use needletail_mission_control::{
         bounded_contrib_streams, bounded_edge_streams, bounded_edges, bounded_ingest_sessions,
-        bounded_nodes, bounded_relay_nodes, build_observer_feeds, contributor_latency,
-        effective_delivery, monotonic_rate_per_second, operational_activity, operational_alerts,
-        state_tone, ContribStatus, DeliverySnapshot, DurationHistogram, EdgeNode, EdgeService,
-        EventSource, IngestSession, ListenerStatus, MeshStatus, ObserverFeedDescriptor,
-        ObserverFeedMetrics, ObserverInfo, ObserverPlayerSnapshot, OperationalEvent,
-        OperationsCollectorStatus, ProtocolRuntime, PublicationSnapshot, RelayNodeSession,
-        RouteLane, OPERATIONS_SNAPSHOT_SCHEMA,
+        bounded_nodes, bounded_relay_nodes, build_observer_feeds, cloud::cloud_ui_url_for_slug,
+        contributor_latency, effective_delivery, monotonic_rate_per_second, operational_activity,
+        operational_alerts, state_tone, ContribStatus, DeliverySnapshot, DurationHistogram,
+        EdgeNode, EdgeService, EventSource, IngestSession, ListenerStatus, MeshStatus,
+        ObserverFeedDescriptor, ObserverFeedMetrics, ObserverInfo, ObserverPlayerSnapshot,
+        OperationalEvent, OperationsCollectorStatus, ProtocolRuntime, PublicationSnapshot,
+        RelayNodeSession, RouteLane, OPERATIONS_SNAPSHOT_SCHEMA,
     };
     use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast, JsValue};
     use wasm_bindgen_futures::spawn_local;
@@ -500,6 +500,14 @@ mod app {
                     </nav>
 
                     <div class="sidebar-feeds">
+                        <a
+                            class="dashboard-switch-link"
+                            href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
+                            title="Switch to the Wavey Cloud React dashboard"
+                        >
+                            <span>"Wavey Cloud UI"</span>
+                            <span class="mono">"↗"</span>
+                        </a>
                         <FeedChip label="Global snapshot" state=fleet_feed />
                         <div class="sidebar-meta">
                             <span>"needletail.v1"</span>
@@ -527,6 +535,13 @@ mod app {
                             >
                                 <i></i><span>{move || fleet_feed.get().compact_label()}</span>
                             </span>
+                            <a
+                                class="action-button"
+                                href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
+                                title="Switch to the Wavey Cloud React dashboard"
+                            >
+                                "Wavey Cloud UI ↗"
+                            </a>
                             <button
                                 class=move || if polling_paused.get() { "action-button paused" } else { "action-button" }
                                 on:click=move |_| set_polling_paused.update(|paused| *paused = !*paused)
