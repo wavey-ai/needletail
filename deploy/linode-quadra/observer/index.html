@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Needletail Ops · NETINT Quadra Live Observer</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --surface: #12151a;
+      --surface-2: #171b22;
+      --border: #252b35;
+      --border-hi: #343d4b;
+      --text: #e6ebf2;
+      --muted: #8b96a8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: rgba(11, 13, 16, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      display: inline-block;
+    }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+    .dot.info { background: var(--blue); }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .seg {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .seg button, .btn {
+      background: transparent;
+      color: var(--muted);
+      border: 0;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .seg button.active {
+      background: var(--surface-2);
+      color: var(--text);
+      box-shadow: inset 0 -2px 0 var(--blue);
+    }
+    .btn {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn:hover { border-color: var(--border-hi); background: var(--surface-2); }
+    .btn.primary { border-color: var(--blue); color: #dbeafe; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .stat {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+    }
+    .stat .k {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .stat .v {
+      margin-top: 2px;
+      font-family: var(--mono);
+      font-size: 14px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat .sub {
+      margin-top: 2px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    main { padding: 14px 16px 32px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card.source { border-color: #2b4c7e; }
+    .card.focused {
+      grid-column: 1 / -1;
+      border-color: var(--blue);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .card-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+    .card-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .video-wrap {
+      position: relative;
+      background: #000;
+      aspect-ratio: 16 / 9;
+      width: 100%;
+    }
+    .card.focused .video-wrap {
+      max-height: 62vh;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #000;
+    }
+    .overlay-badge {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(11, 13, 16, 0.82);
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .overlay-badge.ok { color: var(--green); border-color: rgba(34, 197, 94, 0.45); }
+    .overlay-badge.warn { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); }
+    .overlay-badge.err { color: var(--red); border-color: rgba(239, 68, 68, 0.45); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      border-top: 1px solid var(--border);
+    }
+    .m-label { color: var(--muted); font-size: 10px; display: block; }
+    .m-val { color: var(--text); font-weight: 600; }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .card-actions .mini {
+      display: flex;
+      gap: 6px;
+    }
+    .mini button {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .mini button:hover { border-color: var(--border-hi); }
+
+    .table-wrap {
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 7px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 11px;
+      background: var(--surface-2);
+    }
+    tr:last-child td { border-bottom: 0; }
+
+    .abr-panel {
+      display: none;
+      grid-template-columns: 2fr 1fr;
+      gap: 12px;
+    }
+    .abr-panel.visible { display: grid; }
+    @media (max-width: 960px) {
+      .abr-panel.visible { grid-template-columns: 1fr; }
+    }
+    pre.m3u8 {
+      margin: 0;
+      padding: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: auto;
+      max-height: 440px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .banner {
+      padding: 8px 16px;
+      background: rgba(59, 130, 246, 0.12);
+      border-bottom: 1px solid rgba(59, 130, 246, 0.35);
+      font-size: 12px;
+      display: none;
+    }
+    .banner.visible { display: block; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="overall-dot" class="dot"></span>
+      <span>Needletail Ops · NETINT Quadra Live Observer</span>
+      <span id="freshness" style="font-family:var(--mono);font-size:11px;color:var(--muted);font-weight:400;">connecting…</span>
+    </div>
+    <div class="controls">
+      <div class="seg" role="tablist">
+        <button id="tab-grid" class="active">All Versions (11)</button>
+        <button id="tab-abr">ABR Master</button>
+      </div>
+      <div class="seg" id="ingest-switcher" style="display:none;">
+        <button id="btn-srt" title="Switch live 4K sender to SRT (UDP 27001)">Ingest: SRT</button>
+        <button id="btn-rist" title="Switch live 4K sender to RIST (UDP 27000)">Ingest: RIST</button>
+      </div>
+      <button id="btn-reload" class="btn">Resync Live Edge</button>
+      <button id="btn-pause" class="btn">Pause All</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner"></div>
+
+  <section class="summary">
+    <div class="stat">
+      <div class="k">Hardware Backend</div>
+      <div class="v" id="s-backend">—</div>
+      <div class="sub" id="s-state">waiting for /api/status</div>
+    </div>
+    <div class="stat">
+      <div class="k">Active Ingest</div>
+      <div class="v" id="s-ingest">—</div>
+      <div class="sub" id="s-sessions">sessions: —</div>
+    </div>
+    <div class="stat">
+      <div class="k">Live Source</div>
+      <div class="v" id="s-source">—</div>
+      <div class="sub" id="s-decoded">decoded: —</div>
+    </div>
+    <div class="stat">
+      <div class="k">Quadra Outputs</div>
+      <div class="v" id="s-outputs">—</div>
+      <div class="sub" id="s-encoded">encoded: —</div>
+    </div>
+    <div class="stat">
+      <div class="k">Latency (min / med / max)</div>
+      <div class="v" id="s-latency">—</div>
+      <div class="sub" id="s-errors">errors: 0</div>
+    </div>
+  </section>
+
+  <main>
+    <div id="grid-view">
+      <div id="feed-grid" class="grid"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Stream</th>
+              <th>Role</th>
+              <th>Target</th>
+              <th>Decoded (video)</th>
+              <th>Target Bitrate</th>
+              <th>Live Latency</th>
+              <th>Buffer</th>
+              <th>Quadra Frames</th>
+              <th>Dropped</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="version-table"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="abr-view" class="abr-panel">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">
+            <span class="dot info"></span>
+            <span>Adaptive Master Playlist (/live/1/master.m3u8)</span>
+          </div>
+          <div class="controls">
+            <select id="abr-level-select" class="btn" style="padding:3px 8px;">
+              <option value="-1">Auto ABR</option>
+            </select>
+          </div>
+        </div>
+        <div class="video-wrap">
+          <video id="abr-video" muted autoplay playsinline controls></video>
+          <div id="abr-latency-badge" class="overlay-badge">—</div>
+        </div>
+        <div class="metrics">
+          <div><span class="m-label">CURRENT LEVEL</span><span id="abr-level" class="m-val">—</span></div>
+          <div><span class="m-label">DECODED RES</span><span id="abr-res" class="m-val">—</span></div>
+          <div><span class="m-label">LIVE LATENCY</span><span id="abr-lat" class="m-val">—</span></div>
+          <div><span class="m-label">BUFFER</span><span id="abr-buf" class="m-val">—</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title"><span>Live master.m3u8</span></div>
+          <button id="btn-refresh-m3u8" class="btn" style="padding:2px 8px;">Refresh</button>
+        </div>
+        <div style="padding:10px;">
+          <pre id="master-m3u8" class="m3u8">Loading /live/1/master.m3u8…</pre>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const DEFAULT_FEEDS = [
+      { id: "1", role: "source", label: "Source 4K (passthrough)", width: 3840, height: 2160, avg: 20000000, peak: 25000000, codec: "h264" },
+      { id: "101", role: "quadra", label: "Version 1 · 2160p", width: 3840, height: 2160, avg: 12000000, peak: 14000000, codec: "h264" },
+      { id: "102", role: "quadra", label: "Version 2 · 1440p", width: 2560, height: 1440, avg: 9000000, peak: 10500000, codec: "h264" },
+      { id: "103", role: "quadra", label: "Version 3 · 1080p", width: 1920, height: 1080, avg: 6000000, peak: 7200000, codec: "h264" },
+      { id: "104", role: "quadra", label: "Version 4 · 900p", width: 1600, height: 900, avg: 4500000, peak: 5400000, codec: "h264" },
+      { id: "105", role: "quadra", label: "Version 5 · 720p", width: 1280, height: 720, avg: 3200000, peak: 3800000, codec: "h264" },
+      { id: "106", role: "quadra", label: "Version 6 · 576p", width: 1024, height: 576, avg: 2200000, peak: 2600000, codec: "h264" },
+      { id: "107", role: "quadra", label: "Version 7 · 540p", width: 960, height: 540, avg: 1800000, peak: 2200000, codec: "h264" },
+      { id: "108", role: "quadra", label: "Version 8 · 480p", width: 854, height: 480, avg: 1400000, peak: 1700000, codec: "h264" },
+      { id: "109", role: "quadra", label: "Version 9 · 360p", width: 640, height: 360, avg: 900000, peak: 1100000, codec: "h264" },
+      { id: "110", role: "quadra", label: "Version 10 · 240p", width: 426, height: 240, avg: 500000, peak: 650000, codec: "h264" },
+    ];
+
+    const state = {
+      feeds: [],
+      players: new Map(), // id -> { hls, video, state, latencyMs, bufferMs, throughputMbps, dropped, error }
+      abrHls: null,
+      paused: false,
+      focusedId: null,
+      contribStatus: null,
+      lastStatusAt: 0,
+      ingestSwitchEnabled: false,
+      activeSender: null,
+    };
+
+    const fmtMbps = (bps) => bps ? (bps / 1_000_000).toFixed(bps >= 10_000_000 ? 1 : 2) + "M" : "—";
+    const fmtMs = (ms) => (Number.isFinite(ms) && ms >= 0) ? Math.round(ms) + " ms" : "—";
+    const latencyClass = (ms) => {
+      if (!Number.isFinite(ms)) return "";
+      if (ms < 1200) return "ok";
+      if (ms < 2500) return "warn";
+      return "err";
+    };
+
+    function createHls(url, video, onState) {
+      if (!window.Hls || !Hls.isSupported()) {
+        video.src = url;
+        return null;
+      }
+      const hls = new Hls({
+        lowLatencyMode: true,
+        backBufferLength: 6,
+        liveSyncDurationCount: 1,
+        liveMaxLatencyDurationCount: 3,
+        maxLiveSyncPlaybackRate: 1.4,
+        enableWorker: true,
+        manifestLoadingMaxRetry: 100,
+        manifestLoadingRetryDelay: 500,
+        fragLoadingMaxRetry: 100,
+        fragLoadingRetryDelay: 300,
+      });
+      hls.loadSource(url);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        onState("playing");
+        if (!state.paused) video.play().catch(() => {});
+      });
+      hls.on(Hls.Events.FRAG_LOADED, (_ev, data) => {
+        const stats = data.frag?.stats;
+        if (stats && stats.loaded > 0 && stats.loading.end > stats.loading.start) {
+          const secs = (stats.loading.end - stats.loading.start) / 1000;
+          if (secs > 0) {
+            const mbps = (stats.loaded * 8) / secs / 1_000_000;
+            onState(null, { throughputMbps: mbps });
+          }
+        }
+      });
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
+        if (data.fatal) {
+          onState("reconnecting", { error: data.details });
+          setTimeout(() => {
+            try {
+              hls.loadSource(url);
+              hls.startLoad();
+            } catch {}
+          }, 800);
+        }
+      });
+      return hls;
+    }
+
+    function buildGrid(feeds) {
+      state.feeds = feeds;
+      const grid = document.getElementById("feed-grid");
+      grid.innerHTML = "";
+      for (const p of state.players.values()) {
+        try { p.hls?.destroy(); } catch {}
+      }
+      state.players.clear();
+
+      for (const f of feeds) {
+        const card = document.createElement("article");
+        card.className = "card" + (f.role === "source" ? " source" : "");
+        card.id = `card-${f.id}`;
+        card.innerHTML = `
+          <div class="card-head">
+            <div class="card-title">
+              <span class="dot" id="dot-${f.id}"></span>
+              <span>${f.label}</span>
+            </div>
+            <span class="card-tag">stream ${f.id} · ${f.width}×${f.height} · ${fmtMbps(f.avg)}</span>
+          </div>
+          <div class="video-wrap">
+            <video id="vid-${f.id}" muted autoplay playsinline></video>
+            <div id="badge-${f.id}" class="overlay-badge">connecting…</div>
+          </div>
+          <div class="metrics">
+            <div><span class="m-label">DECODED</span><span class="m-val" id="res-${f.id}">—</span></div>
+            <div><span class="m-label">LATENCY</span><span class="m-val" id="lat-${f.id}">—</span></div>
+            <div><span class="m-label">BUFFER</span><span class="m-val" id="buf-${f.id}">—</span></div>
+            <div><span class="m-label">FRAMES</span><span class="m-val" id="frm-${f.id}">—</span></div>
+          </div>
+          <div class="card-actions">
+            <span id="err-${f.id}" style="font-family:var(--mono);font-size:11px;">/live/${f.id}/stream.m3u8</span>
+            <div class="mini">
+              <button data-focus="${f.id}">Focus</button>
+              <button data-mute="${f.id}">Unmute</button>
+              <button data-resync="${f.id}">Live</button>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+
+        const video = card.querySelector(`#vid-${f.id}`);
+        const entry = {
+          feed: f,
+          video,
+          hls: null,
+          status: "connecting",
+          latencyMs: NaN,
+          bufferMs: NaN,
+          throughputMbps: NaN,
+          dropped: 0,
+          error: null,
+        };
+        const url = `/live/${f.id}/stream.m3u8`;
+        entry.hls = createHls(url, video, (st, extra) => {
+          if (st) entry.status = st;
+          if (extra) Object.assign(entry, extra);
+        });
+        state.players.set(f.id, entry);
+      }
+
+      grid.onclick = (e) => {
+        const focusId = e.target.getAttribute?.("data-focus");
+        if (focusId) {
+          state.focusedId = state.focusedId === focusId ? null : focusId;
+          for (const f of state.feeds) {
+            const el = document.getElementById(`card-${f.id}`);
+            el?.classList.toggle("focused", state.focusedId === f.id);
+          }
+          return;
+        }
+        const muteId = e.target.getAttribute?.("data-mute");
+        if (muteId) {
+          for (const [id, entry] of state.players.entries()) {
+            const wantUnmuted = id === muteId && entry.video.muted;
+            entry.video.muted = !wantUnmuted;
+            const btn = document.querySelector(`button[data-mute="${id}"]`);
+            if (btn) btn.textContent = wantUnmuted ? "Mute" : "Unmute";
+          }
+          return;
+        }
+        const resyncId = e.target.getAttribute?.("data-resync");
+        if (resyncId) {
+          const entry = state.players.get(resyncId);
+          if (entry?.hls?.liveSyncPosition) {
+            entry.video.currentTime = entry.hls.liveSyncPosition;
+          }
+        }
+      };
+    }
+
+    function initAbrPlayer() {
+      const video = document.getElementById("abr-video");
+      if (state.abrHls) {
+        try { state.abrHls.destroy(); } catch {}
+      }
+      state.abrHls = createHls("/live/1/master.m3u8", video, () => {});
+      if (state.abrHls) {
+        state.abrHls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+          const sel = document.getElementById("abr-level-select");
+          sel.innerHTML = '<option value="-1">Auto ABR</option>';
+          (data.levels || []).forEach((lvl, idx) => {
+            const opt = document.createElement("option");
+            opt.value = String(idx);
+            opt.textContent = `${lvl.width || "?"}×${lvl.height || "?"} · ${fmtMbps(lvl.bitrate)}`;
+            sel.appendChild(opt);
+          });
+        });
+      }
+    }
+
+    async function refreshMasterM3u8() {
+      try {
+        const res = await fetch("/live/1/master.m3u8", { cache: "no-store" });
+        const text = await res.text();
+        document.getElementById("master-m3u8").textContent = text;
+      } catch (err) {
+        document.getElementById("master-m3u8").textContent = `Error: ${err}`;
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/observer-info", { cache: "no-store" });
+        if (res.ok) {
+          const info = await res.json();
+          if (info.canSwitchIngest) {
+            state.ingestSwitchEnabled = true;
+            state.activeSender = info.activeIngest;
+            document.getElementById("ingest-switcher").style.display = "inline-flex";
+            document.getElementById("btn-srt").classList.toggle("active", info.activeIngest === "srt");
+            document.getElementById("btn-rist").classList.toggle("active", info.activeIngest === "rist");
+          }
+        }
+      } catch {}
+
+      try {
+        const res = await fetch("/api/contrib-status", { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.contribStatus = data;
+        state.lastStatusAt = Date.now();
+        renderStatus(data);
+      } catch (err) {
+        document.getElementById("s-state").textContent = `status error: ${err.message}`;
+        document.getElementById("overall-dot").className = "dot err";
+      }
+    }
+
+    function renderStatus(data) {
+      const tc = data.transcoder;
+      const dot = document.getElementById("overall-dot");
+      if (tc) {
+        dot.className = "dot " + (tc.errors > 0 ? "err" : tc.state === "active" ? "ok" : "warn");
+        document.getElementById("s-backend").textContent = tc.backend + (tc.hardware_id != null ? ` #${tc.hardware_id}` : "");
+        document.getElementById("s-state").textContent = `state=${tc.state} · auto_probe=${tc.auto_probe_source}`;
+        const activeSessions = (data.runtime?.ingest_sessions || []).filter((s) => s.state === "active");
+        const activeProto = activeSessions.map((s) => s.protocol.toUpperCase()).join(", ") || (tc.ingest_protocols || []).join("/").toUpperCase();
+        document.getElementById("s-ingest").textContent = activeProto || "idle";
+        document.getElementById("s-sessions").textContent = `started=${tc.sessions_started} finished=${tc.sessions_finished} reconf=${tc.reconfigurations}`;
+        document.getElementById("s-source").textContent = `${tc.source_width}×${tc.source_height} ${(tc.source_codec || "").toUpperCase()}`;
+        document.getElementById("s-decoded").textContent = `decoded=${tc.decoded_frames.toLocaleString()} (${(tc.frame_rate_millihertz / 1000).toFixed(2)} fps)`;
+        const activeCount = (tc.renditions || []).filter((r) => r.active).length;
+        document.getElementById("s-outputs").textContent = `${activeCount} / ${(tc.renditions || []).length} active`;
+        document.getElementById("s-encoded").textContent = `encoded=${tc.encoded_frames.toLocaleString()} · audio_drop=${tc.dropped_audio_frames}`;
+        document.getElementById("s-errors").textContent = `errors=${tc.errors}` + (tc.last_error ? ` (${tc.last_error})` : "");
+
+        // Rebuild grid if backend reports a different rendition list than currently rendered
+        const expectedIds = [
+          ...(tc.derived_only ? [] : [String(tc.source_stream_id || "1")]),
+          ...(tc.renditions || []).map((r) => String(r.stream_id)),
+        ];
+        const currentIds = state.feeds.map((f) => String(f.id));
+        if (expectedIds.length > 0 && expectedIds.join(",") !== currentIds.join(",")) {
+          const feeds = [];
+          if (!tc.derived_only) {
+            feeds.push({
+              id: String(tc.source_stream_id || "1"),
+              role: "source",
+              label: `Source ${tc.source_width}×${tc.source_height} (passthrough)`,
+              width: tc.source_width,
+              height: tc.source_height,
+              avg: 20000000,
+              peak: 25000000,
+              codec: tc.source_codec || "h264",
+            });
+          }
+          (tc.renditions || []).forEach((r, i) => {
+            feeds.push({
+              id: String(r.stream_id),
+              role: "quadra",
+              label: `Version ${i + 1} · ${r.height}p`,
+              width: r.width,
+              height: r.height,
+              avg: r.average_bandwidth_bps,
+              peak: r.peak_bandwidth_bps,
+              codec: r.codec || "h264",
+            });
+          });
+          buildGrid(feeds);
+        }
+      }
+    }
+
+    function tickPlayers() {
+      const tcById = new Map();
+      for (const r of state.contribStatus?.transcoder?.renditions || []) {
+        tcById.set(String(r.stream_id), r);
+      }
+
+      const latencies = [];
+      const tbody = document.getElementById("version-table");
+      let rowsHtml = "";
+
+      for (const f of state.feeds) {
+        const entry = state.players.get(f.id);
+        if (!entry) continue;
+        const v = entry.video;
+        const hls = entry.hls;
+        let latMs = NaN;
+        if (hls && Number.isFinite(hls.latency) && hls.latency >= 0) {
+          latMs = hls.latency * 1000;
+        } else if (v.buffered.length > 0) {
+          latMs = Math.max(0, (v.buffered.end(v.buffered.length - 1) - v.currentTime) * 1000);
+        }
+        let bufMs = NaN;
+        if (v.buffered.length > 0) {
+          bufMs = Math.max(0, (v.buffered.end(v.buffered.length - 1) - v.currentTime) * 1000);
+        }
+        const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+        const dropped = q ? q.droppedVideoFrames : 0;
+        const playing = v.readyState >= 2 && !v.paused && v.videoWidth > 0;
+        if (playing && Number.isFinite(latMs)) latencies.push(latMs);
+
+        const tcInfo = tcById.get(f.id);
+        const frameCount = f.role === "source"
+          ? (state.contribStatus?.transcoder?.decoded_frames ?? "—")
+          : (tcInfo?.encoded_frames ?? "—");
+
+        const resText = v.videoWidth > 0 ? `${v.videoWidth}×${v.videoHeight}` : "waiting…";
+        const latClass = playing ? latencyClass(latMs) : "warn";
+
+        document.getElementById(`res-${f.id}`).textContent = resText;
+        document.getElementById(`lat-${f.id}`).textContent = fmtMs(latMs);
+        document.getElementById(`buf-${f.id}`).textContent = fmtMs(bufMs);
+        document.getElementById(`frm-${f.id}`).textContent = typeof frameCount === "number" ? frameCount.toLocaleString() : frameCount;
+
+        const badge = document.getElementById(`badge-${f.id}`);
+        badge.textContent = playing ? `${resText} · ${fmtMs(latMs)}` : entry.status;
+        badge.className = "overlay-badge " + (playing ? latClass : "warn");
+
+        const dot = document.getElementById(`dot-${f.id}`);
+        dot.className = "dot " + (playing ? latClass : "warn");
+
+        rowsHtml += `<tr>
+          <td>${f.id}</td>
+          <td>${f.role}</td>
+          <td>${f.width}×${f.height}</td>
+          <td>${resText}</td>
+          <td>${fmtMbps(f.avg)} / ${fmtMbps(f.peak)}</td>
+          <td style="color:${latClass === 'ok' ? 'var(--green)' : latClass === 'warn' ? 'var(--amber)' : 'var(--red)'}">${fmtMs(latMs)}</td>
+          <td>${fmtMs(bufMs)}</td>
+          <td>${typeof frameCount === "number" ? frameCount.toLocaleString() : frameCount}</td>
+          <td>${dropped}</td>
+          <td>${playing ? "live" : entry.status}</td>
+        </tr>`;
+      }
+      tbody.innerHTML = rowsHtml;
+
+      if (latencies.length > 0) {
+        latencies.sort((a, b) => a - b);
+        const min = latencies[0];
+        const med = latencies[Math.floor(latencies.length / 2)];
+        const max = latencies[latencies.length - 1];
+        document.getElementById("s-latency").textContent = `${Math.round(min)} / ${Math.round(med)} / ${Math.round(max)} ms`;
+      }
+
+      if (state.lastStatusAt > 0) {
+        const ageMs = Date.now() - state.lastStatusAt;
+        document.getElementById("freshness").textContent = `status age ${ageMs} ms`;
+      }
+
+      // ABR view stats
+      const abrVid = document.getElementById("abr-video");
+      if (state.abrHls && abrVid) {
+        const lvl = state.abrHls.levels?.[state.abrHls.currentLevel];
+        const lat = Number.isFinite(state.abrHls.latency) ? state.abrHls.latency * 1000 : NaN;
+        const buf = abrVid.buffered.length > 0 ? Math.max(0, (abrVid.buffered.end(abrVid.buffered.length - 1) - abrVid.currentTime) * 1000) : NaN;
+        document.getElementById("abr-level").textContent = lvl ? `${lvl.width}×${lvl.height} (${fmtMbps(lvl.bitrate)})` : "auto";
+        document.getElementById("abr-res").textContent = abrVid.videoWidth ? `${abrVid.videoWidth}×${abrVid.videoHeight}` : "—";
+        document.getElementById("abr-lat").textContent = fmtMs(lat);
+        document.getElementById("abr-buf").textContent = fmtMs(buf);
+        const b = document.getElementById("abr-latency-badge");
+        b.textContent = abrVid.videoWidth ? `${abrVid.videoWidth}×${abrVid.videoHeight} · ${fmtMs(lat)}` : "connecting…";
+        b.className = "overlay-badge " + latencyClass(lat);
+      }
+    }
+
+    async function switchIngest(mode) {
+      const banner = document.getElementById("banner");
+      banner.textContent = `Switching 4K live sender to ${mode.toUpperCase()}…`;
+      banner.classList.add("visible");
+      try {
+        const res = await fetch(`/api/switch-ingest?mode=${encodeURIComponent(mode)}`, { method: "POST" });
+        const json = await res.json();
+        banner.textContent = json.ok
+          ? `Live 4K sender switched to ${mode.toUpperCase()} (${json.target})`
+          : `Switch failed: ${json.error}`;
+        setTimeout(() => banner.classList.remove("visible"), 4000);
+      } catch (err) {
+        banner.textContent = `Switch error: ${err.message}`;
+      }
+    }
+
+    document.getElementById("tab-grid").onclick = () => {
+      document.getElementById("tab-grid").classList.add("active");
+      document.getElementById("tab-abr").classList.remove("active");
+      document.getElementById("grid-view").style.display = "block";
+      document.getElementById("abr-view").classList.remove("visible");
+    };
+    document.getElementById("tab-abr").onclick = () => {
+      document.getElementById("tab-abr").classList.add("active");
+      document.getElementById("tab-grid").classList.remove("active");
+      document.getElementById("grid-view").style.display = "none";
+      document.getElementById("abr-view").classList.add("visible");
+      if (!state.abrHls) initAbrPlayer();
+      refreshMasterM3u8();
+    };
+    document.getElementById("abr-level-select").onchange = (e) => {
+      if (state.abrHls) state.abrHls.currentLevel = Number(e.target.value);
+    };
+    document.getElementById("btn-refresh-m3u8").onclick = refreshMasterM3u8;
+    document.getElementById("btn-srt").onclick = () => switchIngest("srt");
+    document.getElementById("btn-rist").onclick = () => switchIngest("rist");
+    document.getElementById("btn-pause").onclick = () => {
+      state.paused = !state.paused;
+      document.getElementById("btn-pause").textContent = state.paused ? "Play All" : "Pause All";
+      for (const entry of state.players.values()) {
+        if (state.paused) entry.video.pause();
+        else entry.video.play().catch(() => {});
+      }
+    };
+    document.getElementById("btn-reload").onclick = () => {
+      for (const entry of state.players.values()) {
+        if (entry.hls?.liveSyncPosition) {
+          entry.video.currentTime = entry.hls.liveSyncPosition;
+        }
+      }
+      if (state.abrHls?.liveSyncPosition) {
+        document.getElementById("abr-video").currentTime = state.abrHls.liveSyncPosition;
+      }
+    };
+
+    buildGrid(DEFAULT_FEEDS);
+    pollStatus();
+    setInterval(pollStatus, 1000);
+    setInterval(tickPlayers, 500);
+  </script>
+</body>
+</html>
