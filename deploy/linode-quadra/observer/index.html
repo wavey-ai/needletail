@@ -486,8 +486,14 @@
         const onPlay = () => onState("playing", { error: null });
         const onErr = () => {
           const code = video.error ? `media error ${video.error.code}` : "native error";
-          onState("error", { error: code });
+          onState("reconnecting", { error: code });
           clientLog(`[native ${label}] ${code} url=${url}`);
+          setTimeout(() => {
+            if (state.engine !== "native") return;
+            video.src = `${url}${url.includes("?") ? "&" : "?"}_r=${Date.now()}`;
+            video.load();
+            if (!state.paused) video.play().catch(() => {});
+          }, 1200);
         };
         video.addEventListener("playing", onPlay);
         video.addEventListener("error", onErr);
@@ -531,17 +537,22 @@
           clientLog(`[hls ${label}] fatal ${detail}`);
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          } else if (
+            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            data.details !== Hls.ErrorDetails.LEVEL_EMPTY_ERROR &&
+            data.details !== Hls.ErrorDetails.MANIFEST_LOAD_ERROR &&
+            data.details !== Hls.ErrorDetails.LEVEL_LOAD_ERROR
+          ) {
             setTimeout(() => {
               try { hls.startLoad(); } catch {}
-            }, 600);
+            }, 500);
           } else {
             setTimeout(() => {
               try {
                 hls.loadSource(url);
                 hls.startLoad();
               } catch {}
-            }, 900);
+            }, 700);
           }
         }
       });
@@ -874,6 +885,15 @@
         banner.textContent = json.ok
           ? `Live 4K sender switched to ${mode.toUpperCase()} (${json.target})`
           : `Switch failed: ${json.error}`;
+        if (json.ok) {
+          setTimeout(() => {
+            for (const entry of state.players.values()) {
+              if (entry.hls && entry.hls.liveSyncPosition) {
+                entry.video.currentTime = entry.hls.liveSyncPosition;
+              }
+            }
+          }, 2500);
+        }
         setTimeout(() => banner.classList.remove("visible"), 4000);
       } catch (err) {
         banner.textContent = `Switch error: ${err.message}`;
