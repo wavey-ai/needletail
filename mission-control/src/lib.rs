@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const HISTOGRAM_BOUNDS_US: [u64; 13] = [
     100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
@@ -31,6 +31,7 @@ pub struct ContribStatus {
     pub hls: HlsConfig,
     pub fec: FecConfig,
     pub listeners: Vec<ListenerStatus>,
+    pub transcoder: Option<TranscoderSnapshot>,
     pub runtime: ContribRuntime,
     pub alerts: Vec<ContribAlert>,
     pub health: ContribHealth,
@@ -50,6 +51,193 @@ pub struct ContribHealth {
     pub last_input_age_ms: Option<u64>,
     pub last_fmp4_input_age_ms: Option<u64>,
     pub last_output_age_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TranscoderSnapshot {
+    pub enabled: bool,
+    pub backend: String,
+    pub state: String,
+    pub derived_only: bool,
+    pub ingest_protocols: Vec<String>,
+    pub source_stream_id: String,
+    pub source_width: u16,
+    pub source_height: u16,
+    pub source_codec: Option<String>,
+    pub frame_rate_millihertz: u32,
+    pub auto_probe_source: bool,
+    pub multicore_joint_mode: bool,
+    pub hardware_id: Option<i32>,
+    pub sessions_started: u64,
+    pub sessions_finished: u64,
+    pub reconfigurations: u64,
+    pub decoded_frames: u64,
+    pub encoded_frames: u64,
+    pub dropped_audio_frames: u64,
+    pub errors: u64,
+    pub last_error: Option<String>,
+    pub renditions: Vec<TranscoderRenditionSnapshot>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TranscoderRenditionSnapshot {
+    pub stream_id: String,
+    pub width: u16,
+    pub height: u16,
+    pub average_bandwidth_bps: u64,
+    pub peak_bandwidth_bps: u64,
+    pub codec: String,
+    pub active: bool,
+    pub encoded_frames: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverInfo {
+    #[serde(rename = "canSwitchIngest")]
+    pub can_switch_ingest: bool,
+    #[serde(rename = "activeIngest")]
+    pub active_ingest: Option<String>,
+    #[serde(rename = "streamPortBase")]
+    pub stream_port_base: Option<u16>,
+    #[serde(rename = "streamPortCount")]
+    pub stream_port_count: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ObserverFeedDescriptor {
+    pub id: String,
+    pub role: String,
+    pub label: String,
+    pub width: u16,
+    pub height: u16,
+    pub avg_bps: u64,
+    pub peak_bps: u64,
+    pub codec: String,
+    pub active: bool,
+    pub frames: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverFeedMetrics {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub latency_ms: Option<u64>,
+    pub buffer_ms: Option<u64>,
+    pub dropped_frames: u64,
+    pub playing: bool,
+    pub muted: bool,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverAbrLevel {
+    pub index: i32,
+    pub width: u32,
+    pub height: u32,
+    pub bitrate: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverAbrMetrics {
+    pub width: u32,
+    pub height: u32,
+    pub latency_ms: Option<u64>,
+    pub buffer_ms: Option<u64>,
+    pub playing: bool,
+    pub status: String,
+    pub error: Option<String>,
+    pub current_level: i32,
+    pub level_label: String,
+    pub levels: Vec<ObserverAbrLevel>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverPlayerSnapshot {
+    pub feeds: Vec<ObserverFeedMetrics>,
+    pub abr: Option<ObserverAbrMetrics>,
+}
+
+/// Build the ordered list of observable live feeds from contributor transcoder
+/// telemetry (or fall back to the contributor's default advertised stream when
+/// no transcoder ladder is configured).
+pub fn build_observer_feeds(contrib: Option<&ContribStatus>) -> Vec<ObserverFeedDescriptor> {
+    let Some(contrib) = contrib else {
+        return Vec::new();
+    };
+    if let Some(tc) = contrib.transcoder.as_ref().filter(|tc| tc.enabled) {
+        let mut feeds = Vec::with_capacity(tc.renditions.len() + usize::from(!tc.derived_only));
+        if !tc.derived_only {
+            let source_id = if tc.source_stream_id.is_empty() {
+                contrib.default_stream_id.clone()
+            } else {
+                tc.source_stream_id.clone()
+            };
+            feeds.push(ObserverFeedDescriptor {
+                id: source_id,
+                role: "source".to_owned(),
+                label: format!("Source {}×{} (passthrough)", tc.source_width, tc.source_height),
+                width: tc.source_width,
+                height: tc.source_height,
+                avg_bps: 20_000_000,
+                peak_bps: 25_000_000,
+                codec: tc
+                    .source_codec
+                    .clone()
+                    .unwrap_or_else(|| "h264".to_owned()),
+                active: tc.state == "active",
+                frames: tc.decoded_frames,
+            });
+        }
+        for (idx, r) in tc.renditions.iter().enumerate() {
+            feeds.push(ObserverFeedDescriptor {
+                id: r.stream_id.clone(),
+                role: tc.backend.clone(),
+                label: format!("Version {} · {}p", idx + 1, r.height),
+                width: r.width,
+                height: r.height,
+                avg_bps: r.average_bandwidth_bps,
+                peak_bps: r.peak_bandwidth_bps,
+                codec: r.codec.clone(),
+                active: r.active,
+                frames: r.encoded_frames,
+            });
+        }
+        return feeds;
+    }
+
+    let source_id = if !contrib.advertised_hls_stream_id.is_empty() {
+        contrib.advertised_hls_stream_id.clone()
+    } else if !contrib.default_stream_id.is_empty() {
+        contrib.default_stream_id.clone()
+    } else {
+        "1".to_owned()
+    };
+    vec![ObserverFeedDescriptor {
+        id: source_id,
+        role: "source".to_owned(),
+        label: "Live source".to_owned(),
+        width: contrib.runtime.fmp4.video_width.unwrap_or(0) as u16,
+        height: contrib.runtime.fmp4.video_height.unwrap_or(0) as u16,
+        avg_bps: 0,
+        peak_bps: 0,
+        codec: contrib
+            .runtime
+            .fmp4
+            .video_codec
+            .clone()
+            .unwrap_or_else(|| "h264".to_owned()),
+        active: contrib.status == "active",
+        frames: contrib.runtime.fmp4.video_access_units,
+    }]
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -2002,5 +2190,50 @@ mod tests {
             delivery.secondary.and_then(|lane| lane.node_id).as_deref(),
             Some("relay-secondary")
         );
+    }
+
+    #[test]
+    fn transcoder_telemetry_deserializes_and_builds_observer_feeds() {
+        let json = r#"{
+            "service": "av-contrib",
+            "status": "active",
+            "default_stream_id": "1",
+            "transcoder": {
+                "enabled": true,
+                "backend": "netint-quadra",
+                "state": "active",
+                "derived_only": false,
+                "ingest_protocols": ["rist", "srt"],
+                "source_stream_id": "1",
+                "source_width": 3840,
+                "source_height": 2160,
+                "source_codec": "h264",
+                "frame_rate_millihertz": 30000,
+                "auto_probe_source": true,
+                "sessions_started": 2,
+                "sessions_finished": 1,
+                "decoded_frames": 1000,
+                "encoded_frames": 2000,
+                "dropped_audio_frames": 0,
+                "errors": 0,
+                "renditions": [
+                    {"stream_id":"106","width":1024,"height":576,"average_bandwidth_bps":2200000,"peak_bandwidth_bps":2600000,"codec":"h264","active":true,"encoded_frames":1000},
+                    {"stream_id":"110","width":426,"height":240,"average_bandwidth_bps":500000,"peak_bandwidth_bps":650000,"codec":"h264","active":true,"encoded_frames":1000}
+                ]
+            }
+        }"#;
+        let contrib: ContribStatus = serde_json::from_str(json).expect("contrib snapshot");
+        let tc = contrib.transcoder.as_ref().expect("transcoder");
+        assert_eq!(tc.backend, "netint-quadra");
+        assert_eq!(tc.renditions.len(), 2);
+
+        let feeds = build_observer_feeds(Some(&contrib));
+        assert_eq!(feeds.len(), 3);
+        assert_eq!(feeds[0].id, "1");
+        assert_eq!(feeds[0].role, "source");
+        assert_eq!(feeds[1].id, "106");
+        assert_eq!(feeds[1].height, 576);
+        assert_eq!(feeds[2].id, "110");
+        assert_eq!(feeds[2].height, 240);
     }
 }
