@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Needletail Ops · NETINT Quadra Live Observer</title>
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
+  <script src="/hls.min.js"></script>
   <style>
     :root {
       --bg: #0b0d10;
@@ -321,6 +321,10 @@
         <button id="btn-srt" title="Switch live 4K sender to SRT (UDP 27001)">Ingest: SRT</button>
         <button id="btn-rist" title="Switch live 4K sender to RIST (UDP 27000)">Ingest: RIST</button>
       </div>
+      <div class="seg" title="Switch playback engine">
+        <button id="eng-hlsjs" class="active">hls.js</button>
+        <button id="eng-native">Native HLS</button>
+      </div>
       <button id="btn-reload" class="btn">Resync Live Edge</button>
       <button id="btn-pause" class="btn">Pause All</button>
     </div>
@@ -394,7 +398,7 @@
           </div>
         </div>
         <div class="video-wrap">
-          <video id="abr-video" muted autoplay playsinline controls></video>
+          <video id="abr-video" muted autoplay playsinline controls disableRemotePlayback></video>
           <div id="abr-latency-badge" class="overlay-badge">—</div>
         </div>
         <div class="metrics">
@@ -441,7 +445,29 @@
       lastStatusAt: 0,
       ingestSwitchEnabled: false,
       activeSender: null,
+      streamPortBase: null,
+      streamPortCount: 0,
+      engine: "hlsjs", // "hlsjs" | "native"
+      gridBuilt: false,
     };
+
+    function clientLog(msg) {
+      try {
+        fetch("/api/client-log", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: String(msg),
+        }).catch(() => {});
+      } catch {}
+    }
+
+    function streamUrlFor(slotIndex, path) {
+      if (state.streamPortBase && state.streamPortCount > 0) {
+        const port = state.streamPortBase + (slotIndex % state.streamPortCount);
+        return `http://${location.hostname}:${port}${path}`;
+      }
+      return path;
+    }
 
     const fmtMbps = (bps) => bps ? (bps / 1_000_000).toFixed(bps >= 10_000_000 ? 1 : 2) + "M" : "—";
     const fmtMs = (ms) => (Number.isFinite(ms) && ms >= 0) ? Math.round(ms) + " ms" : "—";
@@ -452,17 +478,30 @@
       return "err";
     };
 
-    function createHls(url, video, onState) {
-      if (!window.Hls || !Hls.isSupported()) {
+    function createHls(url, video, onState, label) {
+      video.disableRemotePlayback = true;
+      const useNative = state.engine === "native" || !window.Hls || !Hls.isSupported();
+      if (useNative) {
         video.src = url;
+        const onPlay = () => onState("playing", { error: null });
+        const onErr = () => {
+          const code = video.error ? `media error ${video.error.code}` : "native error";
+          onState("error", { error: code });
+          clientLog(`[native ${label}] ${code} url=${url}`);
+        };
+        video.addEventListener("playing", onPlay);
+        video.addEventListener("error", onErr);
+        if (!state.paused) video.play().catch(() => {});
         return null;
       }
       const hls = new Hls({
         lowLatencyMode: true,
+        preferManagedMediaSource: true,
+        liveDurationInfinity: true,
         backBufferLength: 6,
         liveSyncDurationCount: 1,
         liveMaxLatencyDurationCount: 3,
-        maxLiveSyncPlaybackRate: 1.4,
+        maxLiveSyncPlaybackRate: 1.5,
         enableWorker: true,
         manifestLoadingMaxRetry: 100,
         manifestLoadingRetryDelay: 500,
@@ -472,7 +511,7 @@
       hls.loadSource(url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        onState("playing");
+        onState("playing", { error: null });
         if (!state.paused) video.play().catch(() => {});
       });
       hls.on(Hls.Events.FRAG_LOADED, (_ev, data) => {
@@ -487,13 +526,23 @@
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (data.fatal) {
-          onState("reconnecting", { error: data.details });
-          setTimeout(() => {
-            try {
-              hls.loadSource(url);
-              hls.startLoad();
-            } catch {}
-          }, 800);
+          const detail = `${data.type}:${data.details}`;
+          onState("reconnecting", { error: detail });
+          clientLog(`[hls ${label}] fatal ${detail}`);
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            setTimeout(() => {
+              try { hls.startLoad(); } catch {}
+            }, 600);
+          } else {
+            setTimeout(() => {
+              try {
+                hls.loadSource(url);
+                hls.startLoad();
+              } catch {}
+            }, 900);
+          }
         }
       });
       return hls;
@@ -508,7 +557,7 @@
       }
       state.players.clear();
 
-      for (const f of feeds) {
+      feeds.forEach((f, idx) => {
         const card = document.createElement("article");
         card.className = "card" + (f.role === "source" ? " source" : "");
         card.id = `card-${f.id}`;
@@ -521,7 +570,7 @@
             <span class="card-tag">stream ${f.id} · ${f.width}×${f.height} · ${fmtMbps(f.avg)}</span>
           </div>
           <div class="video-wrap">
-            <video id="vid-${f.id}" muted autoplay playsinline></video>
+            <video id="vid-${f.id}" muted autoplay playsinline disableRemotePlayback></video>
             <div id="badge-${f.id}" class="overlay-badge">connecting…</div>
           </div>
           <div class="metrics">
@@ -553,13 +602,17 @@
           dropped: 0,
           error: null,
         };
-        const url = `/live/${f.id}/stream.m3u8`;
-        entry.hls = createHls(url, video, (st, extra) => {
-          if (st) entry.status = st;
-          if (extra) Object.assign(entry, extra);
-        });
+        const url = streamUrlFor(idx, `/live/${f.id}/stream.m3u8`);
         state.players.set(f.id, entry);
-      }
+        setTimeout(() => {
+          if (state.players.get(f.id) !== entry) return;
+          entry.hls = createHls(url, video, (st, extra) => {
+            if (st) entry.status = st;
+            if (extra) Object.assign(entry, extra);
+          }, `stream-${f.id}`);
+        }, idx * 75);
+      });
+      state.gridBuilt = true;
 
       grid.onclick = (e) => {
         const focusId = e.target.getAttribute?.("data-focus");
@@ -596,7 +649,7 @@
       if (state.abrHls) {
         try { state.abrHls.destroy(); } catch {}
       }
-      state.abrHls = createHls("/live/1/master.m3u8", video, () => {});
+      state.abrHls = createHls(streamUrlFor(11, "/live/1/master.m3u8"), video, () => {}, "abr-master");
       if (state.abrHls) {
         state.abrHls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
           const sel = document.getElementById("abr-level-select");
@@ -626,6 +679,10 @@
         const res = await fetch("/api/observer-info", { cache: "no-store" });
         if (res.ok) {
           const info = await res.json();
+          if (info.streamPortBase && !state.streamPortBase) {
+            state.streamPortBase = info.streamPortBase;
+            state.streamPortCount = info.streamPortCount || 12;
+          }
           if (info.canSwitchIngest) {
             state.ingestSwitchEnabled = true;
             state.activeSender = info.activeIngest;
@@ -656,7 +713,10 @@
         dot.className = "dot " + (tc.errors > 0 ? "err" : tc.state === "active" ? "ok" : "warn");
         document.getElementById("s-backend").textContent = tc.backend + (tc.hardware_id != null ? ` #${tc.hardware_id}` : "");
         document.getElementById("s-state").textContent = `state=${tc.state} · auto_probe=${tc.auto_probe_source}`;
-        const activeSessions = (data.runtime?.ingest_sessions || []).filter((s) => s.state === "active");
+        const recentSessions = Array.isArray(data.runtime?.ingest_sessions)
+          ? data.runtime.ingest_sessions
+          : (data.runtime?.ingest_sessions?.recent || []);
+        const activeSessions = recentSessions.filter((s) => s.state === "active");
         const activeProto = activeSessions.map((s) => s.protocol.toUpperCase()).join(", ") || (tc.ingest_protocols || []).join("/").toUpperCase();
         document.getElementById("s-ingest").textContent = activeProto || "idle";
         document.getElementById("s-sessions").textContent = `started=${tc.sessions_started} finished=${tc.sessions_finished} reconf=${tc.reconfigurations}`;
@@ -751,6 +811,12 @@
         badge.textContent = playing ? `${resText} · ${fmtMs(latMs)}` : entry.status;
         badge.className = "overlay-badge " + (playing ? latClass : "warn");
 
+        const errEl = document.getElementById(`err-${f.id}`);
+        if (errEl) {
+          errEl.textContent = entry.error ? `err: ${entry.error}` : `/live/${f.id}/stream.m3u8`;
+          errEl.style.color = entry.error ? "var(--amber)" : "var(--muted)";
+        }
+
         const dot = document.getElementById(`dot-${f.id}`);
         dot.className = "dot " + (playing ? latClass : "warn");
 
@@ -834,6 +900,16 @@
     document.getElementById("btn-refresh-m3u8").onclick = refreshMasterM3u8;
     document.getElementById("btn-srt").onclick = () => switchIngest("srt");
     document.getElementById("btn-rist").onclick = () => switchIngest("rist");
+    function setEngine(eng) {
+      if (state.engine === eng) return;
+      state.engine = eng;
+      document.getElementById("eng-hlsjs").classList.toggle("active", eng === "hlsjs");
+      document.getElementById("eng-native").classList.toggle("active", eng === "native");
+      buildGrid(state.feeds.length ? state.feeds : DEFAULT_FEEDS);
+      if (state.abrHls) initAbrPlayer();
+    }
+    document.getElementById("eng-hlsjs").onclick = () => setEngine("hlsjs");
+    document.getElementById("eng-native").onclick = () => setEngine("native");
     document.getElementById("btn-pause").onclick = () => {
       state.paused = !state.paused;
       document.getElementById("btn-pause").textContent = state.paused ? "Play All" : "Pause All";
@@ -853,8 +929,9 @@
       }
     };
 
-    buildGrid(DEFAULT_FEEDS);
-    pollStatus();
+    pollStatus().finally(() => {
+      if (!state.gridBuilt) buildGrid(DEFAULT_FEEDS);
+    });
     setInterval(pollStatus, 1000);
     setInterval(tickPlayers, 500);
   </script>
