@@ -6,7 +6,19 @@ composition, cross-service observability, and the `mission-control/` product UI.
 
 Service implementations, protocol logic, reusable caches/FEC, and
 service-specific images remain in sibling repositories such as `av-contrib`,
-`av-mesh`, `playlists`, and `raptor-fec`.
+`av-mesh`, `playlists`, `daw-nexus`, `raptor-fec`, `web-services`, and `rist-rs`.
+
+Private orchestration, cloud, identity, and transport-benchmark repositories
+complement Needletail in sibling directories under `WORKSPACE_ROOT`:
+
+- `wavey-ai/needletail-cloud` (private): Wavey Cloud / Needletail on-demand
+  orchestration API, dashboard (`app.wavey.io`), site (`wavey.io`), CLI, SDKs,
+  and `wavey-agent` (Linode/BYO host provisioning and lifecycle management).
+- `wavey-ai/transport-bench` (private): Standalone SRT, RIST, and RaptorQ
+  transport benchmark suite and Linode qualification reports (`REPORT-2`,
+  `REPORT-rist.md`).
+- `wavey-ai/zeroth-wavey-io` (private): Live `id.wavey.io` Cloudflare Worker
+  deployment configuration, D1 migrations, and OIDC/native client definitions.
 
 Contributor-product adapters, identity/client configuration, app session policy,
 DAW/plugin semantics, and app-specific end-to-end tests live in the owning
