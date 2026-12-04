@@ -46,40 +46,28 @@ function sanitizePlaylist(text) {
     return Number.isFinite(yr) && Math.abs(yr - nowYear) <= 1;
   });
 
-  // RFC 8216bis §4.4.3.7: every EXT-X-PART DURATION must be <= PART-TARGET,
-  // and PART-HOLD-BACK must be >= 3 * PART-TARGET. Apple Native HLS rejects
-  // playlists where any part exceeds PART-TARGET even by 5ms.
-  let maxPart = 0;
-  let maxSeg = 0;
-  for (const line of lines) {
-    if (line.startsWith("#EXT-X-PART:")) {
-      const m = line.match(/DURATION=([0-9.]+)/);
-      if (m) maxPart = Math.max(maxPart, Number(m[1]));
-    } else if (line.startsWith("#EXTINF:")) {
-      const m = line.match(/^#EXTINF:([0-9.]+)/);
-      if (m) maxSeg = Math.max(maxSeg, Number(m[1]));
-    }
-  }
+  // RFC 8216bis + Apple CoreMedia rules:
+  // 1. Every non-terminal EXT-X-PART DURATION must be in [0.85 * PART-TARGET, PART-TARGET].
+  // 2. PART-TARGET, PART-HOLD-BACK, TARGETDURATION, and HOLD-BACK MUST remain
+  //    constant across playlist reloads (changing them triggers CoreMedia -12642).
+  // 3. HOLD-BACK >= 3 * TARGETDURATION and PART-HOLD-BACK >= 3 * PART-TARGET.
+  // For 30fps 2-frame parts (0.066667s nominal, up to 0.072011s on loop/keyframe),
+  // PART-TARGET=0.074000 puts 0.066667 at 90.1% (>=85%) and 0.072011 at 97.3% (<=100%).
+  const fixedPartTarget = 0.074;
+  const fixedPartHoldBack = 0.23;
+  const fixedTargetDuration = 3;
+  const fixedHoldBack = 9.0;
 
-  let effectivePartTarget = maxPart;
   return lines
     .map((line) => {
-      if (line.startsWith("#EXT-X-PART-INF:") && maxPart > 0) {
-        const m = line.match(/PART-TARGET=([0-9.]+)/);
-        const cur = m ? Number(m[1]) : 0;
-        effectivePartTarget = Math.max(cur, maxPart);
-        return line.replace(/PART-TARGET=[0-9.]+/, `PART-TARGET=${effectivePartTarget.toFixed(6)}`);
+      if (line.startsWith("#EXT-X-PART-INF:")) {
+        return `#EXT-X-PART-INF:PART-TARGET=${fixedPartTarget.toFixed(6)}`;
       }
-      if (line.startsWith("#EXT-X-TARGETDURATION:") && maxSeg > 0) {
-        const cur = Number(line.split(":")[1] || 0);
-        const needed = Math.max(cur, Math.ceil(maxSeg));
-        return `#EXT-X-TARGETDURATION:${needed}`;
+      if (line.startsWith("#EXT-X-TARGETDURATION:")) {
+        return `#EXT-X-TARGETDURATION:${fixedTargetDuration}`;
       }
-      if (line.startsWith("#EXT-X-SERVER-CONTROL:") && effectivePartTarget > 0) {
-        const m = line.match(/PART-HOLD-BACK=([0-9.]+)/);
-        const cur = m ? Number(m[1]) : 0;
-        const needed = Math.max(cur, effectivePartTarget * 3.01);
-        return line.replace(/PART-HOLD-BACK=[0-9.]+/, `PART-HOLD-BACK=${needed.toFixed(6)}`);
+      if (line.startsWith("#EXT-X-SERVER-CONTROL:")) {
+        return `#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=${fixedPartHoldBack.toFixed(6)},HOLD-BACK=${fixedHoldBack.toFixed(3)}`;
       }
       return line;
     })
