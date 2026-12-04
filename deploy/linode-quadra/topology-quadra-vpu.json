@@ -1,5 +1,5 @@
 {
-  "description": "Single-region NETINT Quadra VPU contributor (SRT + RIST) feeding a dedicated-CPU Needletail mesh for ABR qualification.",
+  "description": "Linode NETINT Quadra VPU contributor (SRT + RIST) transcoding 10 derived versions of a 4K stream into a dedicated-CPU Needletail mesh.",
   "image": "linode/debian13",
   "nodes": [
     {
@@ -13,10 +13,18 @@
       "srt_bind": "0.0.0.0:27001",
       "transcode_backend": "netint-quadra",
       "transcode_source_ingest": "auto",
+      "transcode_frame_rate_millihertz": 30000,
       "transcode_renditions": [
-        "101:1920x1080:7000000:8000000",
-        "102:1280x720:3500000:4000000",
-        "103:854x480:1500000:2000000"
+        "101:3840x2160:12000000:14000000",
+        "102:2560x1440:9000000:10500000",
+        "103:1920x1080:6000000:7200000",
+        "104:1600x900:4500000:5400000",
+        "105:1280x720:3200000:3800000",
+        "106:1024x576:2200000:2600000",
+        "107:960x540:1800000:2200000",
+        "108:854x480:1400000:1700000",
+        "109:640x360:900000:1100000",
+        "110:426x240:500000:650000"
       ]
     },
     {
