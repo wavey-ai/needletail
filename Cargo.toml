@@ -16,7 +16,7 @@ name = "needletail"
 path = "src/main.rs"
 
 [workspace]
-members = [".", "crates/capability-controller", "crates/media-capability"]
+members = [".", "crates/capability-controller", "crates/edge-auth", "crates/media-capability"]
 exclude = ["mission-control"]
 resolver = "2"
 
