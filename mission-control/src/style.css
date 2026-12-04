@@ -2381,3 +2381,183 @@ tbody tr:hover td {
     grid-template-columns: 1fr;
   }
 }
+
+/* ─────────────────────────── Cloud Control Views ─────────────────────────── */
+
+.cloud-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cloud-panel {
+  padding: 18px 20px;
+}
+
+.cloud-toolbar,
+.cloud-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.cloud-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cloud-input {
+  background: var(--panel-2);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.cloud-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.preset-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.preset-card.on {
+  border-color: var(--pink);
+  background: var(--pink-soft);
+}
+
+.preset-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.preset-summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cloud-estimate-bar {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.cloud-banner {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  margin-top: 10px;
+}
+
+.cloud-banner.ok {
+  background: var(--green-soft);
+  border: 1px solid var(--green);
+  color: var(--green-bright);
+}
+
+.cloud-banner.bad {
+  background: var(--red-soft);
+  border: 1px solid var(--red);
+  color: var(--red-bright);
+}
+
+.cloud-secret-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--cyan);
+  background: var(--cyan-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  word-break: break-all;
+}
+
+.cloud-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 16px 0;
+}
+
+.action-button.primary {
+  background: var(--pink);
+  border-color: var(--pink);
+  color: #fff;
+}
+
+.action-button.danger {
+  border-color: var(--red);
+  color: var(--red-bright);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  border: 1px solid var(--line-strong);
+}
+
+.status-pill.ok {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green-bright);
+}
+
+.status-pill.warn {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber-bright);
+}
+
+.status-pill.bad {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: var(--red-bright);
+}
+
+.status-pill.muted {
+  background: var(--panel-2);
+  color: var(--muted);
+}
