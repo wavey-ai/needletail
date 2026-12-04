@@ -2344,6 +2344,46 @@ def geo_args(node: dict) -> list[str]:
             f"--latitude={latitude}", f"--longitude={longitude}"]
 
 
+def effective_hls_renditions(state: dict, settings: dict) -> list[str]:
+    """HLS Multivariant Playlist rendition strings for edges/distributors.
+
+    Uses explicit `settings["hls_renditions"]` when set; otherwise derives a
+    matching ladder automatically from any contributor node that configures
+    `transcode_renditions` (plus source stream 1 unless `transcode_derived_only`).
+    """
+    explicit = list(settings.get("hls_renditions") or [])
+    if explicit:
+        return explicit
+    out: list[str] = []
+    for item in sorted(state.get("nodes", {}).values(), key=lambda n: n["name"]):
+        if item.get("role") != "contributor":
+            continue
+        rungs = item.get("transcode_renditions") or settings.get("transcode_renditions") or []
+        if not rungs:
+            continue
+        fps_mhz = int(
+            item.get("transcode_frame_rate_millihertz")
+            or settings.get("transcode_frame_rate_millihertz")
+            or 30000
+        )
+        derived_only = bool(
+            item.get("transcode_derived_only") or settings.get("transcode_derived_only")
+        )
+        if not derived_only:
+            src_w = int(item.get("transcode_source_width") or 3840)
+            src_h = int(item.get("transcode_source_height") or 2160)
+            src_avg = int(item.get("source_average_bandwidth_bps") or 20000000)
+            src_peak = int(item.get("source_peak_bandwidth_bps") or 25000000)
+            out.append(f"1:1:{src_peak}:{src_avg}:{src_w}x{src_h}:{fps_mhz}")
+        for raw in rungs:
+            parts = str(raw).split(":")
+            if len(parts) < 4:
+                continue
+            sid, dims, avg_bps, peak_bps = parts[0], parts[1], parts[2], parts[3]
+            out.append(f"1:{sid}:{peak_bps}:{avg_bps}:{dims}:{fps_mhz}")
+    return out
+
+
 def common_mesh_args(node: dict, settings: dict, state: dict) -> list[str]:
     # Every site mate of the roster, held out or not created yet included:
     # a telemetry peer that is down is retried every second.
@@ -2392,7 +2432,7 @@ def common_mesh_args(node: dict, settings: dict, state: dict) -> list[str]:
             "--steering-ttl-seconds", str(settings["steering_ttl_seconds"]),
             "--playlist-copies", str(settings["playlist_copies"]),
         ]
-        for rendition in settings.get("hls_renditions") or []:
+        for rendition in effective_hls_renditions(state, settings):
             args += ["--hls-rendition", rendition]
         if settings.get("region_failover"):
             neighbours = {}
@@ -4036,7 +4076,7 @@ ip -4 -br addr show | awk '{print $1"="$3}' | tr '\n' ' '
 """
 
 
-def unit_text(service: str, rust_log: str, settings: dict) -> str:
+def unit_text(service: str, rust_log: str, settings: dict, vpu: bool = False) -> str:
     description = ("Needletail contributor" if service == "needletail-contrib"
                    else "Needletail AV Mesh node")
     threads = settings["tokio_worker_threads"]
@@ -4071,6 +4111,8 @@ def unit_text(service: str, rust_log: str, settings: dict) -> str:
     # edge drain (--stop-drain-ms 14000) plus the shutdown and a spare
     # (TimeoutStopSec=20, mesh_ops.UNIT_TIMEOUT_STOP_S); StateDirectory is
     # where an operator's drain is kept across a restart.
+    vpu_group_line = "SupplementaryGroups=disk\n" if vpu else ""
+    private_devices = "no" if vpu else "yes"
     return f"""[Unit]
 Description={description} (small-mesh lab)
 After=network-online.target
@@ -4081,14 +4123,14 @@ Wants=network-online.target
 Type=simple
 User=needletail
 Group=needletail
-Environment=RUST_LOG={rust_log}
+{vpu_group_line}Environment=RUST_LOG={rust_log}
 {thread_line}ExecStart=/usr/local/bin/needletail-run-args /etc/needletail/{service}.args
 Restart=always
 RestartSec=1
 TimeoutStopSec={int(mesh_ops.UNIT_TIMEOUT_STOP_S)}
 StateDirectory=needletail
 NoNewPrivileges=yes
-PrivateDevices=yes
+PrivateDevices={private_devices}
 ProtectHome=yes
 LimitNOFILE=1048576
 
@@ -5648,7 +5690,12 @@ class LinodeOps(mesh_ops.Ops):
         if item is None:
             raise mesh_ops.Refused(f"{name}: no service is rendered for it")
         args = installed_args(item, role, key)
-        unit = unit_text(item["service"], item["rust_log"], node_own_settings(settings, name))
+        unit = unit_text(
+            item["service"],
+            item["rust_log"],
+            node_own_settings(settings, name),
+            vpu=bool(self.full["nodes"].get(name, {}).get("vpu")),
+        )
         return args, unit, item["service"]
 
     # ---------------------------------------------------------- checks (C 2.6)
