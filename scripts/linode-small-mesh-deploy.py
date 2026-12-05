@@ -1969,7 +1969,8 @@ def build_program(state: dict, settings: dict, routes: dict) -> dict:
     for child in tree["children"]:
         node, primary, secondary = child["node"], child["primary"], child["secondary"]
         node_id = relay_node_id(node)
-        offset = child["index"] * 10
+        recv_offset = child["index"] * 2
+        send_offset = child["index"] * 4
         # Legacy: a distributor is a leaf of the DAG. Merged: a regional
         # relay, which a later level (or the lease children of item 5) can
         # forward from.
@@ -1989,24 +1990,24 @@ def build_program(state: dict, settings: dict, routes: dict) -> dict:
         carrier_links.append({
             "parent_node_id": relay_node_id(primary), "child_node_id": node_id,
             "role": "primary", "lane": "source",
-            "sender_bind": f"{primary_pair[0]}:{sender_port(primary, node, 22401 + offset)}",
-            "sender_peer": f"{primary_pair[0]}:{sender_port(primary, node, 22401 + offset)}",
-            "receiver_bind": f"0.0.0.0:{22200 + offset}",
-            "receiver_target": f"{primary_pair[1]}:{22200 + offset}"})
+            "sender_bind": f"{primary_pair[0]}:{sender_port(primary, node, 22401 + send_offset)}",
+            "sender_peer": f"{primary_pair[0]}:{sender_port(primary, node, 22401 + send_offset)}",
+            "receiver_bind": f"0.0.0.0:{22200 + recv_offset}",
+            "receiver_target": f"{primary_pair[1]}:{22200 + recv_offset}"})
         carrier_links.append({
             "parent_node_id": relay_node_id(secondary), "child_node_id": node_id,
             "role": "secondary", "lane": "repair",
-            "sender_bind": f"{secondary_pair[0]}:{sender_port(secondary, node, 22402 + offset)}",
-            "sender_peer": f"{secondary_pair[0]}:{sender_port(secondary, node, 22402 + offset)}",
-            "receiver_bind": f"0.0.0.0:{22201 + offset}",
-            "receiver_target": f"{secondary_pair[1]}:{22201 + offset}"})
+            "sender_bind": f"{secondary_pair[0]}:{sender_port(secondary, node, 22402 + send_offset)}",
+            "sender_peer": f"{secondary_pair[0]}:{sender_port(secondary, node, 22402 + send_offset)}",
+            "receiver_bind": f"0.0.0.0:{22201 + recv_offset}",
+            "receiver_target": f"{secondary_pair[1]}:{22201 + recv_offset}"})
         failover_links.append({
             "forwarder_node_id": relay_node_id(secondary),
             "controller_node_id": node_id,
-            "controller_bind": f"{secondary_pair[1]}:{22501 + offset}",
-            "controller_peer": f"{secondary_pair[1]}:{22501 + offset}",
-            "listener_bind": f"{secondary_pair[0]}:{22502 + offset}",
-            "listener_target": f"{secondary_pair[0]}:{22502 + offset}"})
+            "controller_bind": f"{secondary_pair[1]}:{22601 + send_offset}",
+            "controller_peer": f"{secondary_pair[1]}:{22601 + send_offset}",
+            "listener_bind": f"{secondary_pair[0]}:{22602 + send_offset}",
+            "listener_target": f"{secondary_pair[0]}:{22602 + send_offset}"})
 
     def observation(rtt_us: int, jitter_us: int, loss_ppm: int) -> dict:
         return {
@@ -2188,7 +2189,7 @@ def hunt_ports(state: dict, settings: dict) -> None:
     for child in tree["children"]:
         node, index = child["node"], child["index"]
         for lane, (parent, receiver_port) in enumerate((
-                (child["primary"], 22200 + index * 10), (child["secondary"], 22201 + index * 10))):
+                (child["primary"], 22200 + index * 2), (child["secondary"], 22201 + index * 2))):
             pair = link_addresses(parent, node)
             if pair[0] == parent.get("vlan_ipv4"):
                 continue  # same-site VLAN link: one L2 path, nothing to hunt
@@ -2198,7 +2199,7 @@ def hunt_ports(state: dict, settings: dict) -> None:
                 "receiver_port": receiver_port,
                 "receiver_ports": class_split_ports(receiver_port, settings, "relay"),
                 "first": 24000 + (index * 2 + lane) * 64,
-                "default": (22401 if lane == 0 else 22402) + index * 10,
+                "default": (22401 if lane == 0 else 22402) + index * 4,
             })
     # A node sends or receives probes, never both (a first forwarder of the
     # merged topology is a parent only): one script each.
