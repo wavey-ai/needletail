@@ -8792,7 +8792,7 @@ def command_wg_sync(args: argparse.Namespace) -> None:
     """Assign deterministic 10.100.0.x management IPs, bootstrap WireGuard on
     each mesh node, refresh the hub wg0.conf, and write collector targets + SSH
     config."""
-    state = common.load_state(args.state)
+    state = common.load_state()
     nodes = {name: node for name, node in state.get("nodes", {}).items() if not node.get("slot")}
     existing = {name: node.get("wg_ipv4", "") for name, node in nodes.items() if node.get("wg_ipv4")}
     allocated = wg_mgmt.allocate_wg_ips(nodes.keys(), existing=existing, subnet=args.wg_subnet)
@@ -8811,7 +8811,7 @@ def command_wg_sync(args: argparse.Namespace) -> None:
             node["wg_ipv4"],
             hub_pub,
             hub_endpoint,
-            ssh_run=lambda n, cmd: common.ssh(n, cmd, capture=True),
+            ssh_run=lambda n, cmd: common.ssh_text(n, cmd, timeout=120),
             subnet=args.wg_subnet,
         )
         node["wg_public_key"] = peer_pub
@@ -8838,7 +8838,7 @@ def command_wg_sync(args: argparse.Namespace) -> None:
         ssh_path.parent.mkdir(parents=True, exist_ok=True)
         ssh_path.write_text(wg_mgmt.render_ssh_config(state["nodes"]), encoding="utf-8")
 
-    state_path = pathlib.Path(args.state)
+    state_path = pathlib.Path(common.STATE_FILE)
     state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     print(f"wg-sync: configured {len(peers)} peers on {args.wg_subnet}; wrote {targets_path}")
 
