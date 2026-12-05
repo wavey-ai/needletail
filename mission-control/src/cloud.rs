@@ -88,7 +88,7 @@ impl CloudPresetId {
     }
 }
 
-pub const SUPPORTED_REGIONS: [(&str, &str); 18] = [
+pub const SUPPORTED_REGIONS: [(&str, &str); 20] = [
     ("us-east", "Newark, NJ, US"),
     ("us-lax", "Los Angeles, CA, US"),
     ("us-ord", "Chicago, IL, US"),
@@ -107,6 +107,8 @@ pub const SUPPORTED_REGIONS: [(&str, &str); 18] = [
     ("ap-northeast", "Tokyo, JP"),
     ("ap-southeast", "Sydney, AU"),
     ("ap-south", "Singapore, SG"),
+    ("ap-west", "Mumbai, IN"),
+    ("br-gru", "São Paulo, BR"),
 ];
 
 pub fn plan_hourly_usd(plan: &str) -> f64 {
