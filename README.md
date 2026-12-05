@@ -34,9 +34,15 @@ RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fix
 
 <p align="center">
   <a href="docs/performance/codec-and-transport-latencies.md">
-    <img src="docs/performance/charts/codec-audio-end-to-end-latency.svg" alt="Audio Codec and Delivery Lane Latency Comparison (p50 / p99)" width="880">
+    <img src="docs/performance/charts/codec-audio-end-to-end-latency.svg" alt="Needletail Audio Codec and Delivery Lane Latency (p50 / p99)" width="880">
   </a>
 </p>
+
+Full measured Needletail codec, transport, and unreliable-network tables: [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
+
+## Comparison against Cloudflare Realtime and LiveKit
+
+In simultaneous four-continent dedicated-CPU tests (London, New York, Tokyo, Sydney), Needletail won **58 of 64 audio rows vs LiveKit Self-Hosted** and **63 of 64 vs LiveKit Cloud** (**51/51 clean**), maintained **0.00% missing audio** through 1–5% and burst loss, joined **7×–23× faster**, and carried **245 Mbit/s 4K60 whole across all four continents**.
 
 <p align="center">
   <a href="docs/performance/codec-and-transport-latencies.md#4-head-to-head-comparison-needletail-vs-cloudflare-realtime--livekit">
@@ -44,7 +50,7 @@ RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fix
   </a>
 </p>
 
-Full measured latency tables across Needletail codecs, transports, simulated unreliable networks, and Cloudflare Realtime / LiveKit comparisons: [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
+Full comparison scoreboards and methodology: [Section 4 of the latency reference](docs/performance/codec-and-transport-latencies.md#4-head-to-head-comparison-needletail-vs-cloudflare-realtime--livekit) ([Page 4 of the PDF](docs/performance/codec-and-transport-latencies.pdf)), [audio comparison record](docs/real-world-tests/2026-11-21-audio-against-cloudflare-and-livekit.md), and [4K comparison record](docs/real-world-tests/2026-11-22-4k-against-cloudflare-and-livekit.md).
 
 ## Scale any streaming data on one horizontal mesh
 
