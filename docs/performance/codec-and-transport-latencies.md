@@ -1,6 +1,6 @@
 # Codec and Transport Latencies
 
-Consolidated reference of measured audio/video codec and transport latencies across local macOS (`arm64`) qualification runs, dedicated Linode four-continent benchmarks, and the standalone 972-run 4K transport harness. Also available as a printable [2-page PDF](codec-and-transport-latencies.pdf).
+Consolidated reference of measured audio/video codec and transport latencies across local macOS (`arm64`) qualification runs, dedicated Linode four-continent benchmarks, and the standalone 972-run 4K transport harness. Also available as a [printable PDF](codec-and-transport-latencies.pdf).
 
 > **Methodology note:** Every number below comes from recorded Needletail, SoundKit, or `transport-bench` measurements. Local workstation observations are kept separate from regional (`gb-lon`) and intercontinental (`us-east`, `ap-northeast`, `ap-southeast`) cloud runs so path propagation is never conflated with codec or transport overhead.
 
@@ -10,11 +10,27 @@ Consolidated reference of measured audio/video codec and transport latencies acr
 
 ### 1. 4K Video Transport Added Latency (p99) at 1% Packet Loss
 
-RaptorQ's added latency stays flat at **17–24 ms p99** regardless of RTT because FEC repairs random loss without waiting for a round trip. ARQ-based transports (RIST and SRT) must buffer **4× RTT** at 1% loss (**6× RTT** at 5% loss), climbing from ~120 ms at 30 ms RTT to **>1,020 ms** on the London → Sydney path.
+RaptorQ's added latency stays flat at **17–24 ms p99** regardless of RTT because FEC repairs random loss without waiting for a round trip. ARQ-based transports (RIST and SRT) must buffer **4× RTT** at 1% loss (**6× RTT** at 5% loss), climbing from ~120 ms at 30 ms RTT to **>1,020 ms** on the London → Sydney path — and fixed-buffer receivers (`librist`, `libsrt`) pay that full buffer delay even on clean frames.
 
 ![4K Video Transport Added Latency at 1% Packet Loss](charts/transport-added-latency-1pct.svg)
 
-### 2. Audio Codec & Delivery Lane Latency (p50 / p99)
+### 2. Simulated Unreliable Network: Loss & Recovery (RaptorQ + ARQ vs RIST & SRT)
+
+Pure RaptorQ FEC repairs 1% and 5% random loss in **12–25 ms** at **9.5% wire overhead** (nearly identical to RIST's 8.7% and 4× lighter than SRT-FEC's 38.9%), and is completely immune to 5 ms jitter/reordering — but fails closed on bursts or outages that exceed its repair budget. Pairing RaptorQ with Needletail's **whole-part ARQ fallback (`raptorq-arq`)** achieves **0.0% frame loss across every impairment** at RTT ≥ 30 ms: clean and random-loss frames stay at **12–25 ms**, while burst/outage frames recover in **`RTT + 15–60 ms`** (3–4× faster than RIST/SRT's 4× RTT fixed buffer).
+
+![Simulated Unreliable Network Loss and Recovery](charts/unreliable-network-loss-recovery.svg)
+
+| Impairment Scenario (`166 Mbps` 4K, RTT `30–250 ms`) | RaptorQ FEC Only | RaptorQ + ARQ (`resilient-mesh`) | RIST (`librist` / `rist-rs-tuned`) | SRT (`libsrt`) |
+| --- | --- | --- | --- | --- |
+| **1% & 5% random loss** | **0% lost** · `12–25 ms` p99 | **0% lost** · `12–25 ms` p99 *(ARQ idle)* | `0.3–4.7%` / `0–17.5%` lost *(needs 4×–6× RTT)* | `0–8.1%` lost *(needs 4×–6× RTT)* |
+| **Bursts (GE ~2%, len 4)** | 3.1% lost *(fails closed)* | **0% lost** · `RTT + 15–20 ms` (`50–275 ms`) | `0.8%` / `3.6%` lost · `120–1,000 ms` buf | `0.8%` lost · `120–1,000 ms` buf |
+| **20 ms periodic outages** | 1.9% lost *(hits keyframes)* | **0% lost** · `RTT + ~60 ms` (`~90–317 ms`) | `0%` / `5.0%` lost · `120–1,000 ms` buf | `0%` lost · `120–1,000 ms` buf |
+| **50–200 ms single outage** *(100 ms RTT, 400 ms buf)* | 2–5 frames lost | **0 lost** · settles in `6–31 ms` | **0 lost** · `6–31 ms` (`librist`) / `172–197 ms` (`rist-rs`) | **0 lost** · settles in `6–31 ms` |
+| **500 / 1,000 ms outage** *(beyond buffer)* | 12 / 24 frames lost | **1 / 1 lost** · settles in `163–289 ms` | `8 / 24` (`librist`) · `6 / 18` (`rist-rs`, `~600 ms` settle) | `0 / 2` lost *(releases up to 0.7 s late)* |
+| **5 ms jitter / reordering** *(30 ms RTT)* | **0% lost** (`14–21 ms` p99) | **0% lost** *(order-independent)* | `1–6` frames lost *(false NACK holes)* | `0–1` frame lost *(0% w/ `LOSSMAXTTL=64`)* |
+| **Wire overhead @ 1% loss** | **9.5%** | **9.5%** *(random)* | `8.7%` (`librist`) / `8.5%` (`rist-rs`) | `7.9%` (`38.9%` w/ `srt-fec`) |
+
+### 3. Audio Codec & Delivery Lane Latency (p50 / p99)
 
 With 1 ms PCM and 1 ms SoundKit Opus Custom over Needletail's RaptorQ UDP lane, regional mouth-to-ear latency reaches **1.4–2.4 ms p50 / 3.4–5.0 ms p99** with **0.00% missing units** through 5% random and burst loss, and **10–22 ms** join-to-first-audio (vs **161–162 ms** on LiveKit SFU).
 

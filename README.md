@@ -18,9 +18,17 @@ These streams work in supported native HLS players without HLS.js.
 
 ## Measured transport and codec latency
 
+RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fixed **4×–6× RTT** playout buffers (~300 ms transatlantic, **1.0–1.5 s** London → Sydney). Needletail uses **SRT/RIST only at the local ingest edge** and runs **RaptorQ FEC + whole-part ARQ fallback** across the mesh: random loss repairs in-flight in **12–25 ms** at any RTT, while bursts and outages fall back to ARQ with **0% frames lost** at **9.5% wire overhead** (vs 8.7% RIST / 38.9% SRT-FEC).
+
 <p align="center">
   <a href="docs/performance/codec-and-transport-latencies.md">
     <img src="docs/performance/charts/transport-added-latency-1pct.svg" alt="4K Video Transport Added Latency (p99) at 1% Packet Loss" width="880">
+  </a>
+</p>
+
+<p align="center">
+  <a href="docs/performance/codec-and-transport-latencies.md">
+    <img src="docs/performance/charts/unreliable-network-loss-recovery.svg" alt="Simulated Unreliable Network Loss and Recovery: RaptorQ + ARQ vs RIST and SRT" width="880">
   </a>
 </p>
 
@@ -30,7 +38,7 @@ These streams work in supported native HLS players without HLS.js.
   </a>
 </p>
 
-Full measured latency tables across codecs and transports (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
+Full measured latency tables across codecs, transports, and simulated unreliable networks (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ+ARQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
 
 ## Scale any streaming data on one horizontal mesh
 
