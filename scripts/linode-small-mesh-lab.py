@@ -3188,7 +3188,8 @@ def open_lab_run(run_id: str, topology_file: pathlib.Path, regions: list[str]):
                                              code_paths=[ROOT], topology=topology_file,
                                              regions=regions)
     status = archive.manifest.get("status")
-    if status != "running":
+    ended = archive.manifest.get("ended_at") or archive.manifest.get("ended_utc")
+    if (status is not None and status != "running") or ended is not None:
         raise run_archive.ArchiveError(
             f"run {run_id!r} is in the archive already and has ended ({status}): a lab's data "
             "goes into a run of its own; give another --run-id")
