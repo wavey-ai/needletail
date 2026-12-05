@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="440" viewBox="0 0 880 440" role="img" aria-labelledby="title desc">
+  <title id="title">4K Video Transport Added Latency (p99) at 1% Packet Loss</title>
+  <desc id="desc">Grouped bar chart comparing added p99 latency in milliseconds at 1 percent packet loss across 30 ms netem, 73 ms London-Newark, and 257 ms London-Sydney paths for RaptorQ FEC, RaptorQ Client, rist-rs tuned, libsrt, and librist.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .card { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1; }
+    .title { font: 800 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .sub { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+    .axis-lbl { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+    .cat-lbl { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .cat-sub { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+    .val { font: 700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .legend { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #1e293b; }
+    .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 4 3; }
+    .axis { stroke: #94a3b8; stroke-width: 1.2; }
+    .note-t { font: 700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #065f46; }
+    .note-b { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #047857; }
+    .foot { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+  </style>
+
+  <rect class="bg" width="880" height="440" rx="10"/>
+
+  <!-- Header -->
+  <text x="32" y="36" class="title">4K Video Transport Added Latency (p99) at 1% Packet Loss</text>
+  <text x="32" y="56" class="sub">Measured on dedicated Linode hosts (transport-bench, 972 runs, up to 251–337 Mbit/s). Lower is better.</text>
+
+  <!-- Legend -->
+  <g transform="translate(32, 72)">
+    <rect x="0" y="0" width="12" height="12" rx="2.5" fill="#059669"/>
+    <text x="17" y="10" class="legend">RaptorQ FEC (mesh)</text>
+
+    <rect x="152" y="0" width="12" height="12" rx="2.5" fill="#0284c7"/>
+    <text x="169" y="10" class="legend">RaptorQ Client</text>
+
+    <rect x="278" y="0" width="12" height="12" rx="2.5" fill="#f59e0b"/>
+    <text x="295" y="10" class="legend">RIST (rist-rs tuned)</text>
+
+    <rect x="426" y="0" width="12" height="12" rx="2.5" fill="#f97316"/>
+    <text x="443" y="10" class="legend">SRT (libsrt 1.5.7)</text>
+
+    <rect x="562" y="0" width="12" height="12" rx="2.5" fill="#dc2626"/>
+    <text x="579" y="10" class="legend">RIST (librist C)</text>
+  </g>
+
+  <!-- Plot Area: y from 358 (0 ms) up to 118 (1,100 ms) => height 240px => 0.21818 px/ms -->
+  <!-- Gridlines: 0, 200, 400, 600, 800, 1000 ms -->
+  <line x1="74" y1="358" x2="848" y2="358" class="axis"/>
+  <line x1="74" y1="314.4" x2="848" y2="314.4" class="grid"/>
+  <line x1="74" y1="270.7" x2="848" y2="270.7" class="grid"/>
+  <line x1="74" y1="227.1" x2="848" y2="227.1" class="grid"/>
+  <line x1="74" y1="183.5" x2="848" y2="183.5" class="grid"/>
+  <line x1="74" y1="139.8" x2="848" y2="139.8" class="grid"/>
+
+  <text x="64" y="362" text-anchor="end" class="axis-lbl">0 ms</text>
+  <text x="64" y="318.4" text-anchor="end" class="axis-lbl">200 ms</text>
+  <text x="64" y="274.7" text-anchor="end" class="axis-lbl">400 ms</text>
+  <text x="64" y="231.1" text-anchor="end" class="axis-lbl">600 ms</text>
+  <text x="64" y="187.5" text-anchor="end" class="axis-lbl">800 ms</text>
+  <text x="64" y="143.8" text-anchor="end" class="axis-lbl">1,000 ms</text>
+
+  <!-- Callout Box -->
+  <rect x="96" y="114" width="415" height="58" rx="7" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="112" y="135" class="note-t">Why RaptorQ wins on latency: FEC does not wait for RTT</text>
+  <text x="112" y="152" class="note-b">RaptorQ stays flat at 17–24 ms p99 from 30 ms to 257 ms RTT.</text>
+  <text x="112" y="165" class="note-b">RIST &amp; SRT require ~4× RTT ARQ buffers (300 ms NY, &gt;1,020 ms Sydney).</text>
+
+  <!-- GROUP 1: 30 ms RTT (netem, 1% loss) center x = 198 -->
+  <!-- Bars width 34, pitch 40: x = 101, 141, 181, 221, 261 -->
+  <!-- 22.8ms -> h=5.0, y=353.0 -->
+  <rect x="101" y="353.0" width="34" height="5.0" rx="2.5" fill="#059669"/>
+  <text x="118" y="348" text-anchor="middle" class="val" fill="#047857">22.8</text>
+  <!-- 24.1ms -> h=5.3, y=352.7 -->
+  <rect x="141" y="352.7" width="34" height="5.3" rx="2.5" fill="#0284c7"/>
+  <text x="158" y="348" text-anchor="middle" class="val" fill="#0369a1">24.1</text>
+  <!-- 98.4ms -> h=21.5, y=336.5 -->
+  <rect x="181" y="336.5" width="34" height="21.5" rx="2.5" fill="#f59e0b"/>
+  <text x="198" y="331.5" text-anchor="middle" class="val" fill="#b45309">98.4</text>
+  <!-- 119ms -> h=26.0, y=332.0 -->
+  <rect x="221" y="332.0" width="34" height="26.0" rx="2.5" fill="#f97316"/>
+  <text x="238" y="327" text-anchor="middle" class="val" fill="#c2410c">119</text>
+  <!-- 123ms -> h=26.8, y=331.2 -->
+  <rect x="261" y="331.2" width="34" height="26.8" rx="2.5" fill="#dc2626"/>
+  <text x="278" y="326" text-anchor="middle" class="val" fill="#b91c1c">123</text>
+
+  <text x="198" y="381" text-anchor="middle" class="cat-lbl">30 ms RTT (1% loss)</text>
+  <text x="198" y="396" text-anchor="middle" class="cat-sub">Regional netem (82–337 Mbps)</text>
+
+  <!-- GROUP 2: London -> Newark 73 ms (+1% loss) center x = 460 -->
+  <!-- Bars x = 363, 403, 443, 483, 523 -->
+  <!-- 23.3ms -> h=5.1, y=352.9 -->
+  <rect x="363" y="352.9" width="34" height="5.1" rx="2.5" fill="#059669"/>
+  <text x="380" y="348" text-anchor="middle" class="val" fill="#047857">23.3</text>
+  <!-- 20.8ms -> h=4.5, y=353.5 -->
+  <rect x="403" y="353.5" width="34" height="4.5" rx="2.5" fill="#0284c7"/>
+  <text x="420" y="348" text-anchor="middle" class="val" fill="#0369a1">20.8</text>
+  <!-- 184ms -> h=40.1, y=317.9 -->
+  <rect x="443" y="317.9" width="34" height="40.1" rx="2.5" fill="#f59e0b"/>
+  <text x="460" y="313" text-anchor="middle" class="val" fill="#b45309">184</text>
+  <!-- 293ms -> h=63.9, y=294.1 -->
+  <rect x="483" y="294.1" width="34" height="63.9" rx="2.5" fill="#f97316"/>
+  <text x="500" y="289" text-anchor="middle" class="val" fill="#c2410c">293</text>
+  <!-- 301ms -> h=65.7, y=292.3 -->
+  <rect x="523" y="292.3" width="34" height="65.7" rx="2.5" fill="#dc2626"/>
+  <text x="540" y="287" text-anchor="middle" class="val" fill="#b91c1c">301</text>
+
+  <text x="460" y="381" text-anchor="middle" class="cat-lbl">Newark 73 ms (+1% loss)</text>
+  <text x="460" y="396" text-anchor="middle" class="cat-sub">Real transatlantic path (251 Mbps)</text>
+
+  <!-- GROUP 3: London -> Sydney 257 ms (+1% loss) center x = 722 -->
+  <!-- Bars x = 625, 665, 705, 745, 785 -->
+  <!-- 17.4ms -> h=3.8, y=354.2 -->
+  <rect x="625" y="354.2" width="34" height="3.8" rx="2.5" fill="#059669"/>
+  <text x="642" y="349" text-anchor="middle" class="val" fill="#047857">17.4</text>
+  <!-- 23.3ms -> h=5.1, y=352.9 -->
+  <rect x="665" y="352.9" width="34" height="5.1" rx="2.5" fill="#0284c7"/>
+  <text x="682" y="348" text-anchor="middle" class="val" fill="#0369a1">23.3</text>
+  <!-- 778ms -> h=169.7, y=188.3 -->
+  <rect x="705" y="188.3" width="34" height="169.7" rx="2.5" fill="#f59e0b"/>
+  <text x="722" y="183" text-anchor="middle" class="val" fill="#b45309">778</text>
+  <!-- 1024ms -> h=223.4, y=134.6 -->
+  <rect x="745" y="134.6" width="34" height="223.4" rx="2.5" fill="#f97316"/>
+  <text x="762" y="129.5" text-anchor="middle" class="val" fill="#c2410c">1,024</text>
+  <!-- 1033ms -> h=225.4, y=132.6 -->
+  <rect x="785" y="132.6" width="34" height="225.4" rx="2.5" fill="#dc2626"/>
+  <text x="802" y="127.5" text-anchor="middle" class="val" fill="#b91c1c">1,033</text>
+
+  <text x="722" y="381" text-anchor="middle" class="cat-lbl">Sydney 257 ms (+1% loss)</text>
+  <text x="722" y="396" text-anchor="middle" class="cat-sub">Real intercontinental path (251 Mbps)</text>
+
+  <!-- Footer -->
+  <text x="32" y="424" class="foot">Source: transport-bench/REPORT.md (Set B &amp; Set G, 24 Nov 2026). Added latency excludes path base one-way delay &amp; frame serialization.</text>
+</svg>

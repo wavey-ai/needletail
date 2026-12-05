@@ -1,0 +1,70 @@
+# Codec and Transport Latencies
+
+Consolidated reference of measured audio/video codec and transport latencies across local macOS (`arm64`) qualification runs, dedicated Linode four-continent benchmarks, and the standalone 972-run 4K transport harness.
+
+> **Methodology note:** Every number below comes from recorded Needletail, SoundKit, or `transport-bench` measurements. Local workstation observations are kept separate from regional (`gb-lon`) and intercontinental (`us-east`, `ap-northeast`, `ap-southeast`) cloud runs so path propagation is never conflated with codec or transport overhead.
+
+---
+
+## Visual Summary
+
+### 1. 4K Video Transport Added Latency (p99) at 1% Packet Loss
+
+RaptorQ's added latency stays flat at **17–24 ms p99** regardless of RTT because FEC repairs random loss without waiting for a round trip. ARQ-based transports (RIST and SRT) must buffer **4× RTT** at 1% loss (**6× RTT** at 5% loss), climbing from ~120 ms at 30 ms RTT to **>1,020 ms** on the London → Sydney path.
+
+![4K Video Transport Added Latency at 1% Packet Loss](charts/transport-added-latency-1pct.svg)
+
+### 2. Audio Codec & Delivery Lane Latency (p50 / p99)
+
+With 1 ms PCM and 1 ms SoundKit Opus Custom over Needletail's RaptorQ UDP lane, regional mouth-to-ear latency reaches **1.4–2.4 ms p50 / 3.4–5.0 ms p99** with **0.00% missing units** through 5% random and burst loss, and **10–22 ms** join-to-first-audio (vs **161–162 ms** on LiveKit SFU).
+
+![Audio Codec and Delivery Lane Latency Comparison](charts/codec-audio-end-to-end-latency.svg)
+
+---
+
+## 1. Local macOS Workstation Baseline (`Apple M4`, `arm64`)
+
+Live TCP/TLS baseline measured from a UK Apple M4 workstation to dedicated Akamai Cloud (`gb-lon`) nodes (2026-12-05):
+
+| Target (`gb-lon`) | TCP Connect (RTT) | Est. One-Way Propagation | TLS Handshake | HTTP TTFB (`/api/status`) |
+| --- | ---: | ---: | ---: | ---: |
+| Dedicated Edge (`g6-dedicated-4`) | **16.0 ms** | ~8.0 ms | 178.2 ms | 196.9 ms |
+| Quadra VPU Contributor (`g1-accelerated-netint-vpu-t1u1-s`) | **16.8 ms** | ~8.4 ms | 37.1 ms | 72.1 ms |
+
+*(Add ~8 ms one-way propagation to regional `gb-lon` figures below when projecting end-to-end latency from a UK broadband workstation.)*
+
+---
+
+## 2. Codec Latencies (Framing, Processing & End-to-End Media Path)
+
+| Codec / Format | Frame / Part Size | Codec Processing (Encode / Decode) | Local Loopback (macOS / Edge Cut-Through) | Dedicated Linode London (End-to-End p50 / p99) | Evidence |
+| --- | ---: | --- | --- | ---: | --- |
+| **PCM 48 kHz / 24-bit** | `1.0 ms` (48 samp) | 0 ms (uncompressed) | **0.49–0.65 ms** p50 / **1.1–1.5 ms** p99 *(cut-through)* | **1.4 / 3.4 ms** clean; **2.17 / 8.71 ms** beside 245 Mbps 4K60 (`4.1 ms` p99 @ 5% loss) | [`20261126-4k-wave12-audio-scoreboard.md`](../real-world-tests/evidence/20261126-4k-wave12-audio-scoreboard.md), [`2026-11-29-perf-ab-4-continents.md`](../real-world-tests/2026-11-29-perf-ab-4-continents.md), [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md) |
+| **PCM 48 kHz / 24-bit** | `5.0 ms` (240 samp) | 0 ms | **4.73–4.76 ms** p50 / **6.82 ms** p99 *(16-ch LL-HLS H3)* | **2.22 / 52 ms** cut-through; **2.94 / 64 ms** cache path | [`local-20260717T162832Z-multichannel-llhls-sizing.json`](../real-world-tests/evidence/local-20260717T162832Z-multichannel-llhls-sizing.json), [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md) |
+| **SoundKit Opus Custom (1 ms)** | `1.0 ms` (`2.0 ms` nominal delay) | **21.4 µs/frame** enc / **5.5 µs/frame** dec *(320 kbps)* | `arm64` release suite 152/152 pass | **2.4 / 5.0 ms** clean; **7.0 ms** p99 @ 5% loss (`0.00%` missing; **10 ms** join) | [`20261126-4k-wave12-audio-scoreboard.md`](../real-world-tests/evidence/20261126-4k-wave12-audio-scoreboard.md), SoundKit pass-3 evidence |
+| **Opus Standard (2.5 ms)** | `2.5 ms` (120 samp) | **~45 µs/frame** enc / **~11.5 µs/frame** dec | **0.51–0.69 ms** p50 / **0.70–0.94 ms** p99 *(cut-through)* | **4.8 / 7.7 ms** (Needletail) vs **4.9 / 7.1 ms** (LiveKit SFU) | [`20261126-4k-wave12-audio-scoreboard.md`](../real-world-tests/evidence/20261126-4k-wave12-audio-scoreboard.md), [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md) |
+| **SoundKit Opus CELT (5 ms)** | `5.0 ms` (240 samp) | **46.5–51.6 µs/frame** enc (`97–108×` RT) / **11.6–14.8 µs/frame** dec (`338–430×` RT) | **6.3 ms** p50 *(local lab)* | **2.72–2.75 ms** p50 cut-through (`3.00 ms` cache path) | [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md), SoundKit native 48 kHz report |
+| **FLAC Lossless (5 ms)** | `5.0 ms` (240 samp) | Low-microsecond frame codec | **4.93 / 7.60 ms** UDP+FEC; **5.04 / 7.84 ms** WebTransport; **6.04 / 10.84 ms** LL-HLS | **2.90–2.93 ms** p50 cut-through (`3.55 ms` cache path) | [`2026-07-17-lossless-h3.md`](../real-world-tests/2026-07-17-lossless-h3.md), [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md) |
+| **SoundKit AAC-LC** | `21.33 ms` (1,024 samp @ 48 kHz) | **~9.8–10.6 µs/frame** dec (`2,013–2,183×` RT; `1.7–4.9%` faster than FFmpeg C) | — | Paired as fMP4 audio track with H.264 LL-HLS | SoundKit AAC native benchmark (2026-08-25) |
+| **H.264 4K60 (245 Mbps, 1 frame/part)** | `16.7–41.7 ms` | Hardware / pre-encoded fMP4 | **2.8–4.1 ms** p50 / **3.2–7.6 ms** p99 *(cut-through)* | **42.6–50.8 ms** p50 / **82.8–113 ms** p99 *(London)*; **85–86 ms** NY; **162 ms** Tokyo; **180 ms** Sydney | [`2026-11-29-perf-ab-4-continents.md`](../real-world-tests/2026-11-29-perf-ab-4-continents.md), [`2026-11-21-client-udp.md`](../real-world-tests/2026-11-21-client-udp.md) |
+| **H.264 4K30 10-Rung (NETINT Quadra T1U)** | `66.7 ms` (`PART-TARGET=0.074s`) | **0.89% host user CPU** for 10 simultaneous rungs (`28.8M+` encoded frames, `0` errors) | Apple CoreMedia / Safari native LL-HLS compliant | **~230 ms** `PART-HOLD-BACK` live LL-HLS edge (`q10vpu261204`, `gb-lon`) | Live Quadra qualification (`q10vpu261204`) |
+
+---
+
+## 3. Transport Latencies (Added Transport Delay & Zero-Loss Buffer Requirements)
+
+Measured across the 972-run 4K transport benchmark ([`2026-11-24-transport-comparison`](../real-world-tests/evidence/2026-11-24-transport-comparison/README.md)), lossless three-lane runs ([`2026-07-17-lossless-h3.md`](../real-world-tests/2026-07-17-lossless-h3.md)), regional PCM H3 runs ([`latency-performance.md`](latency-performance.md)), and four-continent audio runs ([`20261126-4k-wave12-audio-scoreboard.md`](../real-world-tests/evidence/20261126-4k-wave12-audio-scoreboard.md)):
+
+| Transport | Local / 1 ms RTT (Clean p99) | 30 ms RTT @ 1% Loss (Added p99) | Newark 73 ms @ +1% Loss (Added p99) | Sydney 257 ms @ +1% Loss (Added p99) | Zero-Loss Buffer Needed (1% / 5% Loss) | Characteristics |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| **Plain UDP** | **1.9 ms** | Fails | Fails | Fails *(3.2 ms clean)* | — | Baseline path delay; no loss recovery |
+| **RaptorQ FEC / UDP (`raptorq`)** | **19.1 ms** *(4K 337M)*<br>**0.1–0.36 ms** *(audio edge→client)* | **22.8 ms** | **23.3 ms** | **17.4 ms** | **RTT-independent** (5% / 10% repair) | Lowest random-loss latency; fails closed on bursts exceeding repair budget |
+| **RaptorQ + Whole-Part ARQ (`raptorq-arq`)** | **29.1 ms** *(4K 337M)* | **22.2 ms** *(50–96 ms on bursts)* | — | **24.5 ms** *(250 ms netem; 275–317 ms on bursts)* | **1.5× RTT deadline** (`45 ms` / `375 ms`) | Best long-haul mesh hop: FEC speed + zero-loss burst/outage recovery |
+| **RaptorQ Client Lane (`raptorq-client`)** | **25.9 ms** *(4K 337M)* | **24.1 ms** | **20.8 ms** | **23.3 ms** | ≥25% repair floor + NACK | One encode serves N viewers; `0.00%` missing audio at 1–5% & burst loss |
+| **WebTransport (QUIC Datagrams)** | **5.04 / 7.84 ms** *(local arm64 p50/p99)* | — | **+0.26 ms** over UDP *(53.6 / 57.0 ms total)* | **+0.14 ms** over UDP *(146.3 / 150.3 ms total)* | Same as UDP+FEC | Near-zero latency premium over raw UDP+FEC |
+| **LL-HLS (Persistent H3 / HTTPS)** | **6.04 / 10.84 ms** *(local arm64 part avail)* | — | **+2.39 ms** part avail over UDP *(0.39 ms cache→client)* | **+2.42 ms** part avail over UDP *(0.37 ms cache→client)* | +150–230 ms player hold-back | Browser & Apple CoreMedia compatible; `0.48 ms` local playlist p50 |
+| **RIST (`rist-rs-tuned`)** | **4.0 ms** | **98.4 ms** *(82 Mbps)* | **184 ms** *(251 Mbps)* | **778 ms** *(251 Mbps)* | **6× / 6× RTT** (`30 ms`); **2.5× / 6× RTT** (`250 ms`) | Pure Rust; 2–4× less receiver CPU than `librist` on clean paths |
+| **RIST (`librist` C)** | **47.9 ms** | **123 ms** *(166 Mbps)* | **301 ms** *(251 Mbps)* | **1,033 ms** *(251 Mbps)* | **4× RTT** (1%) / **6× RTT** (5%) | Requires `1.0–1.5 s` receive buffer on 250 ms intercontinental paths |
+| **SRT (`libsrt` C)** | **33.4 ms** | **119 ms** *(82M strict / 251M whole)* | **293 ms** *(251 Mbps)* | **1,024 ms** *(251 Mbps)* | **4× RTT** (1%) / **6× RTT** (5%, ≥250 ms) | Most robust 4K third-party ingest stack; requires `1.0–1.5 s` buffer at 250 ms |
+| **SRT + FEC (`srt-fec`)** | **37.1 ms** *(166M)* | **116 ms** *(251 Mbps)* | **293 ms** *(251 Mbps)* | **1,028 ms** *(25M strict / 251M whole)* | **1.5× RTT** (1% only; fails 5%) | Cuts 1% loss buffer, fails 5% loss and 337 Mbps ceiling |
+| **WebRTC SFU (LiveKit self-hosted)** | — | **4.8 / 7.1 ms** *(London 2.5 ms Opus)* | **35.4 / 39.7 ms** *(NY)* | **129.1 / 133.1 ms** *(Sydney)* | Unprotected (`1–5%` missing under 1–5% loss) | **162 ms** join-to-first-audio (vs Needletail **10–22 ms**) |
