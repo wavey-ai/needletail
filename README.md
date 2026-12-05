@@ -30,7 +30,7 @@ These streams work in supported native HLS players without HLS.js.
   </a>
 </p>
 
-Full measured latency tables across codecs and transports (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md).
+Full measured latency tables across codecs and transports (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
 
 ## Scale any streaming data on one horizontal mesh
 
