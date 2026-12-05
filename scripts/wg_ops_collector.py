@@ -28,17 +28,31 @@ OPERATIONS_SNAPSHOT_SCHEMA = "needletail.operations-snapshot.v1"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 DEFAULT_BIND = "127.0.0.1:19448"
 DEFAULT_TARGETS = "/etc/needletail/collector-targets.json"
-_PRIVATE_MESH_IP_RE = re.compile(r"\b10\.(?:90|100)\.\d{1,3}\.\d{1,3}(?::\d{1,5})?\b")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b")
+_SENSITIVE_QUERY_RE = re.compile(r"(?i)(?:^|[?&])(?:t|ticket|token|key|auth|sig|signature)=[^&\s]+")
+_SENSITIVE_KEYS = frozenset({"query", "authorization", "cookie", "token", "ticket", "secret"})
 
 
-def _scrub_internal_ips(obj: Any) -> Any:
-    """Recursively redact internal WireGuard (10.100.x.x) and VLAN (10.90.x.x) addresses."""
+def _scrub_snapshot(obj: Any, *, key: str = "") -> Any:
+    """Recursively redact raw IPv4 addresses and any query/ticket/token fields from /api/mesh."""
     if isinstance(obj, dict):
-        return {k: _scrub_internal_ips(v) for k, v in obj.items()}
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            lk = str(k).lower()
+            if lk in _SENSITIVE_KEYS:
+                out[k] = "" if isinstance(v, str) else None
+            else:
+                out[k] = _scrub_snapshot(v, key=lk)
+        return out
     if isinstance(obj, list):
-        return [_scrub_internal_ips(v) for v in obj]
+        return [_scrub_snapshot(v, key=key) for v in obj]
     if isinstance(obj, str):
-        return _PRIVATE_MESH_IP_RE.sub("private-mesh", obj)
+        s = _SENSITIVE_QUERY_RE.sub("", obj)
+        if key in ("peer", "addr", "target_addr", "mesh_peers", "playback_base_url", "url", "endpoint"):
+            s = _IPV4_RE.sub("redacted-host", s)
+        else:
+            s = re.sub(r"\b10\.(?:90|100)\.\d{1,3}\.\d{1,3}(?::\d{1,5})?\b", "private-mesh", s)
+        return s
     return obj
 
 
@@ -187,7 +201,7 @@ def assemble_snapshot(
             "sources_stale": max(0, total_count - online_count),
         },
     }
-    return _scrub_internal_ips(snapshot)
+    return _scrub_snapshot(snapshot)
 
 
 class CollectorState:
