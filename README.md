@@ -38,7 +38,13 @@ RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fix
   </a>
 </p>
 
-Full measured latency tables across codecs, transports, and simulated unreliable networks (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ+ARQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
+<p align="center">
+  <a href="docs/performance/codec-and-transport-latencies.md#4-head-to-head-comparison-needletail-vs-cloudflare-realtime--livekit">
+    <img src="docs/performance/charts/needletail-vs-cloudflare-livekit.svg" alt="Head-to-Head Comparison: Needletail vs Cloudflare Realtime and LiveKit" width="880">
+  </a>
+</p>
+
+Full measured latency tables across Needletail codecs, transports, simulated unreliable networks, and Cloudflare Realtime / LiveKit comparisons: [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
 
 ## Scale any streaming data on one horizontal mesh
 
