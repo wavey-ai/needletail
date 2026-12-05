@@ -16,6 +16,22 @@ It then sends canonical media objects through an adaptive dual-parent DAG and re
 Needletail provides fast, standards-compliant LL-HLS for supported native media.
 These streams work in supported native HLS players without HLS.js.
 
+## Measured transport and codec latency
+
+<p align="center">
+  <a href="docs/performance/codec-and-transport-latencies.md">
+    <img src="docs/performance/charts/transport-added-latency-1pct.svg" alt="4K Video Transport Added Latency (p99) at 1% Packet Loss" width="880">
+  </a>
+</p>
+
+<p align="center">
+  <a href="docs/performance/codec-and-transport-latencies.md">
+    <img src="docs/performance/charts/codec-audio-end-to-end-latency.svg" alt="Audio Codec and Delivery Lane Latency Comparison (p50 / p99)" width="880">
+  </a>
+</p>
+
+Full measured latency tables across codecs and transports (PCM, SoundKit Opus 1 ms / 2.5 ms / 5 ms, FLAC, AAC-LC, 4K60 H.264, NETINT Quadra T1U, RaptorQ, RIST, SRT, WebTransport, LL-HLS, and LiveKit SFU): [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md).
+
 ## Scale any streaming data on one horizontal mesh
 
 Needletail separates format-specific packaging from distribution.
