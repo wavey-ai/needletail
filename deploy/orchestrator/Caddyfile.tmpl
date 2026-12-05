@@ -26,3 +26,22 @@
         file_server
     }
 }
+
+# Public read-only live status page (blocks /v1/* control plane mutations)
+status.wavey.io {
+    encode zstd gzip
+
+    handle /api/mesh* {
+        reverse_proxy 127.0.0.1:{collector_port}
+    }
+
+    handle /v1/* {
+        respond "Forbidden on read-only status host" 403
+    }
+
+    handle {
+        root * {ui_dist_dir}
+        try_files {path} /index.html
+        file_server
+    }
+}

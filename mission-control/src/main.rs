@@ -11,7 +11,8 @@ mod app {
     use leptos::{mount::mount_to_body, prelude::*};
     use needletail_mission_control::{
         bounded_contrib_streams, bounded_edge_streams, bounded_edges, bounded_ingest_sessions,
-        bounded_nodes, bounded_relay_nodes, build_observer_feeds, cloud::cloud_ui_url_for_slug,
+        bounded_nodes, bounded_relay_nodes, build_observer_feeds,
+        cloud::{cloud_ui_url_for_slug, is_status_page_mode},
         contributor_latency, effective_delivery, monotonic_rate_per_second, operational_activity,
         operational_alerts, state_tone, ContribStatus, DeliverySnapshot, DurationHistogram,
         EdgeNode, EdgeService, EventSource, IngestSession, ListenerStatus, MeshStatus,
@@ -242,7 +243,22 @@ mod app {
 
     #[component]
     fn App() -> impl IntoView {
-        let (page, set_page) = signal(current_page());
+        let read_only_status = web_sys::window()
+            .map(|w| {
+                let host = w.location().hostname().unwrap_or_default();
+                let search = w.location().search().unwrap_or_default();
+                is_status_page_mode(&host, &search)
+            })
+            .unwrap_or(false);
+        let initial_page = {
+            let p = current_page();
+            if read_only_status && matches!(p, Page::Deploy | Page::Keys | Page::Account) {
+                Page::Overview
+            } else {
+                p
+            }
+        };
+        let (page, set_page) = signal(initial_page);
         let (edge, set_edge) = signal(None::<MeshStatus>);
         let (contrib, set_contrib) = signal(None::<ContribStatus>);
         let (fleet_feed, set_fleet_feed) = signal(FeedState::default());
@@ -253,11 +269,20 @@ mod app {
         let (rates, set_rates) = signal(TrafficRates::default());
         let (rate_history, set_rate_history) = signal(Vec::<TrafficRates>::new());
         let cloud_session = create_cloud_session();
-        refresh_cloud_session(cloud_session);
+        if !read_only_status {
+            refresh_cloud_session(cloud_session);
+        }
 
         if let Some(window) = web_sys::window() {
             let on_hash_change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-                set_page.set(current_page());
+                let next = current_page();
+                set_page.set(
+                    if read_only_status && matches!(next, Page::Deploy | Page::Keys | Page::Account) {
+                        Page::Overview
+                    } else {
+                        next
+                    },
+                );
             });
             window.set_onhashchange(Some(on_hash_change.as_ref().unchecked_ref()));
             on_hash_change.forget();
@@ -436,7 +461,7 @@ mod app {
                         />
                         <div class="brand-copy">
                             <span class="brand-name">"NEEDLETAIL"</span>
-                            <span class="brand-sub">"OPERATIONS"</span>
+                            <span class="brand-sub">{if read_only_status { "LIVE STATUS" } else { "OPERATIONS" }}</span>
                         </div>
                     </a>
 
@@ -467,47 +492,51 @@ mod app {
                         <span class="nav-section-label">"TELEMETRY"</span>
                         <NavItem target=Page::Performance current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
                         <NavItem target=Page::Activity current=page set_current=set_page badge=alert_badge_text badge_tone=alert_badge_tone />
-                        <span class="nav-section-label">"CLOUD CONTROL"</span>
-                        <NavItem
-                            target=Page::Deploy
-                            current=page
-                            set_current=set_page
-                            badge=move || {
-                                let n = cloud_session.clouds.get().len();
-                                if n > 0 { n.to_string() } else { String::new() }
-                            }
-                            badge_tone=|| ""
-                        />
-                        <NavItem
-                            target=Page::Keys
-                            current=page
-                            set_current=set_page
-                            badge=move || {
-                                let n = cloud_session.keys.get().iter().filter(|k| k.revoked_at.is_none()).count();
-                                if n > 0 { n.to_string() } else { String::new() }
-                            }
-                            badge_tone=|| ""
-                        />
-                        <NavItem
-                            target=Page::Account
-                            current=page
-                            set_current=set_page
-                            badge=move || {
-                                if cloud_session.me.get().is_some() { "on".to_owned() } else { String::new() }
-                            }
-                            badge_tone=move || if cloud_session.me.get().is_some() { "healthy" } else { "" }
-                        />
+                        {(!read_only_status).then(|| view! {
+                            <span class="nav-section-label">"CLOUD CONTROL"</span>
+                            <NavItem
+                                target=Page::Deploy
+                                current=page
+                                set_current=set_page
+                                badge=move || {
+                                    let n = cloud_session.clouds.get().len();
+                                    if n > 0 { n.to_string() } else { String::new() }
+                                }
+                                badge_tone=|| ""
+                            />
+                            <NavItem
+                                target=Page::Keys
+                                current=page
+                                set_current=set_page
+                                badge=move || {
+                                    let n = cloud_session.keys.get().iter().filter(|k| k.revoked_at.is_none()).count();
+                                    if n > 0 { n.to_string() } else { String::new() }
+                                }
+                                badge_tone=|| ""
+                            />
+                            <NavItem
+                                target=Page::Account
+                                current=page
+                                set_current=set_page
+                                badge=move || {
+                                    if cloud_session.me.get().is_some() { "on".to_owned() } else { String::new() }
+                                }
+                                badge_tone=move || if cloud_session.me.get().is_some() { "healthy" } else { "" }
+                            />
+                        })}
                     </nav>
 
                     <div class="sidebar-feeds">
-                        <a
-                            class="dashboard-switch-link"
-                            href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
-                            title="Switch to the Wavey Cloud React dashboard"
-                        >
-                            <span>"Wavey Cloud UI"</span>
-                            <span class="mono">"↗"</span>
-                        </a>
+                        {(!read_only_status).then(|| view! {
+                            <a
+                                class="dashboard-switch-link"
+                                href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
+                                title="Switch to the Wavey Cloud React dashboard"
+                            >
+                                <span>"Wavey Cloud UI"</span>
+                                <span class="mono">"↗"</span>
+                            </a>
+                        })}
                         <FeedChip label="Global snapshot" state=fleet_feed />
                         <div class="sidebar-meta">
                             <span>"needletail.v1"</span>
@@ -535,13 +564,15 @@ mod app {
                             >
                                 <i></i><span>{move || fleet_feed.get().compact_label()}</span>
                             </span>
-                            <a
-                                class="action-button"
-                                href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
-                                title="Switch to the Wavey Cloud React dashboard"
-                            >
-                                "Wavey Cloud UI ↗"
-                            </a>
+                            {(!read_only_status).then(|| view! {
+                                <a
+                                    class="action-button"
+                                    href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
+                                    title="Switch to the Wavey Cloud React dashboard"
+                                >
+                                    "Wavey Cloud UI ↗"
+                                </a>
+                            })}
                             <button
                                 class=move || if polling_paused.get() { "action-button paused" } else { "action-button" }
                                 on:click=move |_| set_polling_paused.update(|paused| *paused = !*paused)
