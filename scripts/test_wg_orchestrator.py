@@ -8,12 +8,16 @@ import json
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import wg_mgmt  # noqa: E402
+import wg_ops_collector  # noqa: E402
 
 
 def _load(name: str, filename: str):
@@ -127,9 +131,80 @@ class WgMgmtTests(unittest.TestCase):
                 on_args = DEPLOY.common_mesh_args(node, on_settings, state)
                 idx = on_args.index("--admin-bind")
                 self.assertEqual(on_args[idx + 1], "10.100.0.11:19446")
+
+                # strip_flag_pair prevents duplicate --admin-bind flags when extra_edge_args has one.
+                cleaned = DEPLOY.strip_flag_pair(
+                    ["--edge-webtransport", "--admin-bind", "127.0.0.1:9090", "--edge-auth-url", "https://api.wavey.io/v1/x"],
+                    "--admin-bind",
+                )
+                self.assertEqual(cleaned, ["--edge-webtransport", "--edge-auth-url", "https://api.wavey.io/v1/x"])
+
+                # systemd unit includes optional edge-auth.env file for secret bearer delivery.
+                unit = DEPLOY.unit_text("needletail-mesh", "info", base_settings)
+                self.assertIn("EnvironmentFile=-/etc/needletail/edge-auth.env", unit)
             finally:
                 DEPLOY.RENDER_BINARIES.clear()
                 DEPLOY.RENDER_BINARIES.update(prev)
+
+    def test_wg_ops_collector_polls_and_serves_operations_snapshot(self) -> None:
+        class MockNode(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/api/mesh":
+                    body = json.dumps({
+                        "service": "av-mesh",
+                        "status": "ok",
+                        "nodes": [{"node_id": "chi-edge-1", "region": "us-ord"}],
+                        "edge_services": [{"service_id": "chi-edge-1", "active_readers": 12}],
+                        "streams": [{"stream_id": 1, "active": True}],
+                    }).encode()
+                elif self.path == "/api/status":
+                    body = json.dumps({"service": "av-contrib", "status": "ok", "default_stream_id": "1"}).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = HTTPServer(("127.0.0.1", 0), MockNode)
+        mock_port = mock_srv.server_address[1]
+        t_mock = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        t_mock.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                targets_path = pathlib.Path(td) / "collector-targets.json"
+                targets_path.write_text(json.dumps({
+                    "schema": "needletail.wg-collector-targets.v1",
+                    "contributors": [{"name": "contrib-new", "status_url": f"http://127.0.0.1:{mock_port}/api/status"}],
+                    "mesh_nodes": [{"name": "chi-edge-1", "mesh_url": f"http://127.0.0.1:{mock_port}/api/mesh"}],
+                }), encoding="utf-8")
+
+                state = wg_ops_collector.CollectorState(targets_path, poll_interval_s=5.0, timeout_s=2.0)
+                state.poll_once()
+                ops_srv = wg_ops_collector.make_server("127.0.0.1:0", state)
+                ops_port = ops_srv.server_address[1]
+                t_ops = threading.Thread(target=ops_srv.serve_forever, daemon=True)
+                t_ops.start()
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{ops_port}/api/mesh", timeout=3) as resp:
+                        snap = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(snap["schema"], "needletail.operations-snapshot.v1")
+                    self.assertEqual(snap["status"], "ok")
+                    self.assertEqual(snap["contributor"]["service"], "av-contrib")
+                    self.assertEqual(snap["nodes"][0]["node_id"], "chi-edge-1")
+                    self.assertEqual(snap["orchestration"]["collector"]["nodes_current"], 1)
+                finally:
+                    ops_srv.shutdown()
+                    ops_srv.server_close()
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
 
 
 if __name__ == "__main__":

@@ -169,7 +169,7 @@ def render_collector_unit(
     targets_file: str = "/etc/needletail/collector-targets.json",
 ) -> str:
     return f"""[Unit]
-Description=Needletail Operations Collector (WireGuard management plane)
+Description=Needletail Operations Snapshot Collector (WireGuard management plane)
 After=network-online.target wg-quick@wg0.service
 Wants=network-online.target wg-quick@wg0.service
 
@@ -177,7 +177,7 @@ Wants=network-online.target wg-quick@wg0.service
 Type=simple
 User=needletail
 Group=needletail
-ExecStart=/usr/local/bin/needletail-operations-collector --bind 127.0.0.1:{bind_port} --targets-file {targets_file}
+ExecStart=/usr/bin/python3 /usr/local/bin/wg_ops_collector.py --bind 127.0.0.1:{bind_port} --targets-file {targets_file} --insecure
 Restart=always
 RestartSec=2
 NoNewPrivileges=true
@@ -391,6 +391,21 @@ def cmd_bootstrap(args: argparse.Namespace) -> None:
     for line in res.stdout.splitlines():
         if line.startswith("ORCHESTRATOR_WG_PUBKEY="):
             state["wg_public_key"] = line.split("=", 1)[1].strip()
+    collector_script = SCRIPT_DIR / "wg_ops_collector.py"
+    subprocess.run(
+        ["scp", "-o", "StrictHostKeyChecking=accept-new", str(collector_script), f"root@{ip}:/usr/local/bin/wg_ops_collector.py"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ssh",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            f"root@{ip}",
+            "chmod 755 /usr/local/bin/wg_ops_collector.py && systemctl enable --now needletail-operations-collector.service",
+        ],
+        check=True,
+    )
     if args.ui_dist:
         dist = pathlib.Path(args.ui_dist)
         if not dist.is_dir():
