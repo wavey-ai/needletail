@@ -15,6 +15,7 @@ import argparse
 import concurrent.futures
 import json
 import pathlib
+import re
 import ssl
 import threading
 import time
@@ -27,6 +28,18 @@ OPERATIONS_SNAPSHOT_SCHEMA = "needletail.operations-snapshot.v1"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 DEFAULT_BIND = "127.0.0.1:19448"
 DEFAULT_TARGETS = "/etc/needletail/collector-targets.json"
+_PRIVATE_MESH_IP_RE = re.compile(r"\b10\.(?:90|100)\.\d{1,3}\.\d{1,3}(?::\d{1,5})?\b")
+
+
+def _scrub_internal_ips(obj: Any) -> Any:
+    """Recursively redact internal WireGuard (10.100.x.x) and VLAN (10.90.x.x) addresses."""
+    if isinstance(obj, dict):
+        return {k: _scrub_internal_ips(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_internal_ips(v) for v in obj]
+    if isinstance(obj, str):
+        return _PRIVATE_MESH_IP_RE.sub("private-mesh", obj)
+    return obj
 
 
 def _ssl_context(ca_cert: pathlib.Path | None, insecure: bool) -> ssl.SSLContext | None:
@@ -174,7 +187,7 @@ def assemble_snapshot(
             "sources_stale": max(0, total_count - online_count),
         },
     }
-    return snapshot
+    return _scrub_internal_ips(snapshot)
 
 
 class CollectorState:
