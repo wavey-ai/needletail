@@ -1084,18 +1084,25 @@ def create_lab(args: argparse.Namespace) -> None:
     state_path = pathlib.Path(args.state)
     if state_path.exists():
         sys.exit("lab state already exists; run status or down first")
+    no_watchdog = bool(getattr(args, "no_watchdog", False))
     hours = getattr(args, "watchdog_hours", None)
     budget = getattr(args, "budget_usd", None)
-    if hours is None or budget is None:
-        sys.exit("up refused: --watchdog-hours and --budget-usd are required: no lab is "
-                 "created without a watchdog and a budget")
-    if not 0 < hours <= MAX_LIFE_HOURS:
-        sys.exit(f"up refused: --watchdog-hours {hours:g} must be above 0 and at most "
-                 f"{MAX_LIFE_HOURS:g} (NEEDLETAIL_LINODE_MAX_WATCHDOG_HOURS)")
+    if budget is None:
+        sys.exit("up refused: --budget-usd is required: no lab is created without a budget")
+    if no_watchdog:
+        if hours is not None:
+            sys.exit("up refused: --no-watchdog and --watchdog-hours are mutually exclusive")
+    else:
+        if hours is None:
+            sys.exit("up refused: --watchdog-hours and --budget-usd are required: no lab is "
+                     "created without a watchdog and a budget")
+        if not 0 < hours <= MAX_LIFE_HOURS:
+            sys.exit(f"up refused: --watchdog-hours {hours:g} must be above 0 and at most "
+                     f"{MAX_LIFE_HOURS:g} (NEEDLETAIL_LINODE_MAX_WATCHDOG_HOURS)")
     collect_s = getattr(args, "collect_timeout_s", COLLECT_TIMEOUT_S)
     if not collect_s > 0:
         sys.exit(f"up refused: --collect-timeout-s {collect_s:g} must be above 0")
-    if hours * 3600 <= WATCHDOG_LEAD_S + collect_s:
+    if not no_watchdog and hours * 3600 <= WATCHDOG_LEAD_S + collect_s:
         sys.exit(f"up refused: --watchdog-hours {hours:g} cannot hold the collect: the watchdog "
                  f"collects for up to {collect_s:g} s (--collect-timeout-s) before it starts "
                  f"deleting {WATCHDOG_LEAD_S} s before the deadline, so the lab must live more "
@@ -1104,13 +1111,14 @@ def create_lab(args: argparse.Namespace) -> None:
     if not RUN_ID.fullmatch(run_id):
         sys.exit(f"up refused: run id {run_id!r}: 1 to 24 of a-z and 0-9 (it names the "
                  "labels, the tags, the watchdog unit and the archive)")
-    problems = watchdog_host_problems()
-    if problems:
-        sys.exit("up refused: " + "; ".join(problems))
-    unit = watchdog_unit(run_id)
-    if (WATCHDOG_UNIT_DIR / unit).exists() or watchdog_active(run_id):
-        sys.exit(f"up refused: run id {run_id}: the watchdog unit {unit} exists or runs (another "
-                 "lab's, in another worktree); give another --run-id")
+    if not no_watchdog:
+        problems = watchdog_host_problems()
+        if problems:
+            sys.exit("up refused: " + "; ".join(problems))
+        unit = watchdog_unit(run_id)
+        if (WATCHDOG_UNIT_DIR / unit).exists() or watchdog_active(run_id):
+            sys.exit(f"up refused: run id {run_id}: the watchdog unit {unit} exists or runs (another "
+                     "lab's, in another worktree); give another --run-id")
     key_path = pathlib.Path(args.ssh_public_key).expanduser()
     if not key_path.is_file():
         sys.exit("SSH public key is missing")
@@ -1132,7 +1140,7 @@ def create_lab(args: argparse.Namespace) -> None:
                  + ", ".join(str(item.get("label")) for item in carried[:4])
                  + ("..." if len(carried) > 4 else "") + "); give another --run-id")
     spent = spent_before(api, getattr(args, "spent_before_usd", None))
-    whole_hours = math.ceil(hours - 1e-9)
+    whole_hours = 1 if no_watchdog else math.ceil(hours - 1e-9)
     other = account_billed(api, tag)
     figures = {"lab_usd": round(sum(node["_hourly"] for node in topology["nodes"])
                                 * whole_hours, 4),
@@ -1187,17 +1195,20 @@ def create_lab(args: argparse.Namespace) -> None:
         if state_path.exists():
             sys.exit("lab state already exists; run status or down first")
         write_state(state_path, state)
-    try:
-        # Armed before the first instance exists: a creation that hangs, or
-        # an operator session that ends during it, still ends in `down`.
-        # Counted from the lab's creation, so the lab's life is the hours
-        # given, never a little more.
-        watchdog_arm(state_path, state, int(state["created_unix"] + hours * 3600))
-    except SystemExit:
-        # Nothing exists yet: no state is left for a lab that never was.
-        watchdog_disarm(run_id)
-        state_path.unlink(missing_ok=True)
-        raise
+    if no_watchdog:
+        change_state(state_path, state, lambda current: current.update(watchdog_disabled=True))
+    else:
+        try:
+            # Armed before the first instance exists: a creation that hangs, or
+            # an operator session that ends during it, still ends in `down`.
+            # Counted from the lab's creation, so the lab's life is the hours
+            # given, never a little more.
+            watchdog_arm(state_path, state, int(state["created_unix"] + hours * 3600))
+        except SystemExit:
+            # Nothing exists yet: no state is left for a lab that never was.
+            watchdog_disarm(run_id)
+            state_path.unlink(missing_ok=True)
+            raise
     topology = created_part(topology)
     print(f"Creating {len(topology['nodes'])} Linodes at ${hourly:.4f}/hour "
           f"(run {run_id}); budget ${budget:.2f}: this lab at most ${figures['lab_usd']:.2f} "
@@ -3692,10 +3703,13 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--ssh-public-key", default="~/.ssh/id_ed25519.pub")
     up.add_argument("--without-sites", default="",
                     help="comma-separated sites whose nodes are not created")
-    up.add_argument("--watchdog-hours", type=float, required=True,
+    up.add_argument("--watchdog-hours", type=float, default=None,
                     help="the lab's life: the watchdog unit, armed before the first instance "
                          "is created, deletes the lab this many hours after its creation (at "
                          "most NEEDLETAIL_LINODE_MAX_WATCHDOG_HOURS or 6.0)")
+    up.add_argument("--no-watchdog", action="store_true", default=False,
+                    help="hosted production mode: omit the auto-teardown watchdog (still "
+                         "enforces --budget-usd and caps)")
     up.add_argument("--budget-usd", type=float, required=True,
                     help="refuse when every node and slot of the topology for the watchdog's "
                          "whole hours, --spent-before-usd and the other live labs to their "
