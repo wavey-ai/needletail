@@ -3437,6 +3437,12 @@ mod app {
                 latitude: 1.3521,
                 longitude: 103.8198,
             }),
+            "ap-west" => Some(CloudRegionLocation {
+                label: "Mumbai",
+                provider: "Linode",
+                latitude: 19.0760,
+                longitude: 72.8777,
+            }),
             "ap-southeast" | "australiaeast" => Some(CloudRegionLocation {
                 label: "Sydney",
                 provider: "Linode",
