@@ -5,6 +5,13 @@
 
 {domain} {
     encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
 
     # Live operations telemetry snapshot from local needletail-operations-collector
     handle /api/mesh* {
@@ -30,6 +37,13 @@
 # Public read-only live status page (blocks /v1/* control plane mutations)
 status.wavey.io {
     encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
 
     handle /api/mesh* {
         reverse_proxy 127.0.0.1:{collector_port}
