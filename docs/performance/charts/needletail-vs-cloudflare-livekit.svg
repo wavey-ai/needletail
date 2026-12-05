@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="440" viewBox="0 0 880 440" role="img" aria-labelledby="title desc">
+  <title id="title">Needletail vs Cloudflare Realtime &amp; LiveKit Benchmark Comparison</title>
+  <desc id="desc">Three-panel benchmark chart comparing Needletail against LiveKit Self-Hosted, LiveKit Cloud, Cloudflare Realtime, and Cloudflare Stream WHIP/WHEP on 4K throughput ceiling, London Opus audio latency, and new-listener join-to-first-audio time.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .panel { fill: #f8fafc; stroke: #dbe4ef; stroke-width: 1; }
+    .title { font: 800 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .sub { font: 500 12.2px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+    .pt { font: 800 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; letter-spacing: 0.2px; }
+    .psub { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+    .lbl { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #1e293b; }
+    .val { font: 700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .foot { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+  </style>
+
+  <rect class="bg" width="880" height="440" rx="10"/>
+
+  <!-- Main Header -->
+  <text x="32" y="34" class="title">Head-to-Head: Needletail vs Cloudflare Realtime &amp; LiveKit</text>
+  <text x="32" y="54" class="sub">Same source host (London), same dedicated-CPU 4-continent listeners (London, New York, Tokyo, Sydney).</text>
+
+  <!-- PANEL A (LEFT): 4K VIDEO MAX WHOLE THROUGHPUT CEILING (x=32..432, y=68..258) -->
+  <rect x="32" y="68" width="400" height="190" rx="8" class="panel"/>
+  <text x="48" y="90" class="pt">4K60 Whole-Stream Ceiling (Higher is Better)</text>
+  <text x="48" y="105" class="psub">Highest 4K bitrate carried whole across regions (Mbit/s)</text>
+
+  <!-- Scale: max 250 Mbps = 220px (0.88 px/Mbps), bars start x=168 -->
+  <!-- Needletail: 245 Mbps -> 215.6px -->
+  <text x="160" y="131" text-anchor="end" class="lbl" fill="#065f46" font-weight="800">Needletail (Mesh)</text>
+  <rect x="168" y="119" width="215.6" height="18" rx="3.5" fill="#059669"/>
+  <text x="390" y="132" class="val" fill="#047857">245M</text>
+
+  <!-- LiveKit Cloud: 164 Mbps -> 144.3px -->
+  <text x="160" y="160" text-anchor="end" class="lbl">LiveKit Cloud</text>
+  <rect x="168" y="148" width="144.3" height="18" rx="3.5" fill="#0284c7"/>
+  <text x="319" y="161" class="val" fill="#0369a1">164M (81M w5)</text>
+
+  <!-- LiveKit Self-Hosted: 81 Mbps -> 71.3px -->
+  <text x="160" y="189" text-anchor="end" class="lbl">LiveKit SFU/region</text>
+  <rect x="168" y="177" width="71.3" height="18" rx="3.5" fill="#f59e0b"/>
+  <text x="246" y="190" class="val" fill="#b45309">40–81 Mbps</text>
+
+  <!-- Cloudflare Realtime: 16 Mbps -> 14.1px -->
+  <text x="160" y="218" text-anchor="end" class="lbl">Cloudflare Realtime</text>
+  <rect x="168" y="206" width="14.1" height="18" rx="3.5" fill="#f97316"/>
+  <text x="189" y="219" class="val" fill="#c2410c">5–16 Mbps (collapsed Syd)</text>
+
+  <!-- Cloudflare Stream WHIP/WHEP: 5 Mbps -> 6px min -->
+  <text x="160" y="245" text-anchor="end" class="lbl">Cloudflare Stream</text>
+  <rect x="168" y="233" width="8" height="16" rx="3" fill="#dc2626"/>
+  <text x="183" y="245" class="val" fill="#b91c1c">5 Mbps (WHIP/WHEP)</text>
+
+  <!-- PANEL B (RIGHT): LONDON OPUS AUDIO LATENCY p50/p99 (x=448..848, y=68..258) -->
+  <rect x="448" y="68" width="400" height="190" rx="8" class="panel"/>
+  <text x="464" y="90" class="pt">Shortest-Frame Opus Latency — London (Lower is Better)</text>
+  <text x="464" y="105" class="psub">Solid = p50 median · Light = p99 tail (ms, mouth-to-ear)</text>
+
+  <!-- Scale: max 24 ms = 192px (8 px/ms), bars start x=588 -->
+  <!-- Needletail 1 ms Opus: p50=2.4 (19.2px), p99=5.0 (40px) -->
+  <text x="580" y="131" text-anchor="end" class="lbl" fill="#065f46" font-weight="800">Needletail (1 ms)</text>
+  <rect x="588" y="119" width="40" height="18" rx="3.5" fill="#a7f3d0"/>
+  <rect x="588" y="119" width="19.2" height="18" rx="3.5" fill="#059669"/>
+  <text x="635" y="132" class="val" fill="#047857">2.4 / 5.0 ms (0% loss)</text>
+
+  <!-- LiveKit Self-Hosted 2.5 ms: p50=4.8 (38.4px), p99=7.1 (56.8px) -->
+  <text x="580" y="160" text-anchor="end" class="lbl">LiveKit SFU (2.5 ms)</text>
+  <rect x="588" y="148" width="56.8" height="18" rx="3.5" fill="#fde68a"/>
+  <rect x="588" y="148" width="38.4" height="18" rx="3.5" fill="#f59e0b"/>
+  <text x="652" y="161" class="val" fill="#b45309">4.8 / 7.1 ms (5% drops)</text>
+
+  <!-- Cloudflare Stream WHIP/WHEP 2.5 ms: p50=9.6 (76.8px), p99=12.3 (98.4px) -->
+  <text x="580" y="189" text-anchor="end" class="lbl">CF Stream (2.5 ms)</text>
+  <rect x="588" y="177" width="98.4" height="18" rx="3.5" fill="#fed7aa"/>
+  <rect x="588" y="177" width="76.8" height="18" rx="3.5" fill="#f97316"/>
+  <text x="693" y="190" class="val" fill="#c2410c">9.6 / 12.3 ms</text>
+
+  <!-- Cloudflare Realtime 2.5 ms: p50=9.8 (78.4px), p99=12.7 (101.6px) -->
+  <text x="580" y="218" text-anchor="end" class="lbl">CF Realtime (2.5 ms)</text>
+  <rect x="588" y="206" width="101.6" height="18" rx="3.5" fill="#fecaca"/>
+  <rect x="588" y="206" width="78.4" height="18" rx="3.5" fill="#ef4444"/>
+  <text x="697" y="219" class="val" fill="#b91c1c">9.8 / 12.7 ms</text>
+
+  <!-- LiveKit Cloud 2.5 ms: p50=18.1 (144.8px), p99=21.1 (168.8px) -->
+  <text x="580" y="245" text-anchor="end" class="lbl">LiveKit Cloud (2.5 ms)</text>
+  <rect x="588" y="233" width="168.8" height="16" rx="3" fill="#fecaca"/>
+  <rect x="588" y="233" width="144.8" height="16" rx="3" fill="#dc2626"/>
+  <text x="763" y="245" class="val" fill="#b91c1c">18.1 / 21.1 ms</text>
+
+  <!-- PANEL C (BOTTOM FULL-WIDTH): JOIN-TO-FIRST-AUDIO & 4K 5 Mbps DELIVERY LATENCY (x=32..848, y=272..412) -->
+  <rect x="32" y="272" width="400" height="138" rx="8" class="panel"/>
+  <text x="48" y="293" class="pt">New Listener Join-to-First-Audio (Median)</text>
+  <text x="48" y="307" class="psub">Time from join request to first decoded audio (ms, lower is better)</text>
+
+  <!-- Scale: max 520 ms = 210px (0.404 px/ms), bars start x=168 -->
+  <text x="160" y="333" text-anchor="end" class="lbl" fill="#065f46" font-weight="800">Needletail UDP</text>
+  <rect x="168" y="321" width="9" height="18" rx="3" fill="#059669"/>
+  <text x="184" y="334" class="val" fill="#047857">10–22 ms  (7×–23× faster join)</text>
+
+  <text x="160" y="363" text-anchor="end" class="lbl">LiveKit SFU</text>
+  <rect x="168" y="351" width="65.5" height="18" rx="3" fill="#f59e0b"/>
+  <text x="240" y="364" class="val" fill="#b45309">161–162 ms</text>
+
+  <text x="160" y="393" text-anchor="end" class="lbl">LiveKit Cloud</text>
+  <rect x="168" y="381" width="184" height="18" rx="3" fill="#dc2626"/>
+  <text x="358" y="394" class="val" fill="#b91c1c">234–507 ms</text>
+
+  <!-- PANEL D (BOTTOM RIGHT): 4K 5 Mbps FRAME DELIVERY LATENCY — LONDON (x=448..848, y=272..412) -->
+  <rect x="448" y="272" width="400" height="138" rx="8" class="panel"/>
+  <text x="464" y="293" class="pt">4K Video Delivery Latency at 5 Mbps (London)</text>
+  <text x="464" y="307" class="psub">Frame-due at source to last byte at viewer (median ms, sweep 2)</text>
+
+  <!-- Scale: max 40 ms = 180px (4.5 px/ms), bars start x=588 -->
+  <text x="580" y="328" text-anchor="end" class="lbl" fill="#065f46" font-weight="800">Needletail UDP</text>
+  <rect x="588" y="317" width="27" height="14" rx="3" fill="#059669"/>
+  <text x="622" y="328" class="val" fill="#047857">6 ms  (LL-HLS: 7 ms)</text>
+
+  <text x="580" y="349" text-anchor="end" class="lbl">LiveKit SFU</text>
+  <rect x="588" y="338" width="63" height="14" rx="3" fill="#f59e0b"/>
+  <text x="658" y="349" class="val" fill="#b45309">14 ms  (NY 50 · Tok 123)</text>
+
+  <text x="580" y="370" text-anchor="end" class="lbl">CF Stream WHIP</text>
+  <rect x="588" y="359" width="108" height="14" rx="3" fill="#f97316"/>
+  <text x="703" y="370" class="val" fill="#c2410c">24 ms  (NY 58 · Tok 132)</text>
+
+  <text x="580" y="391" text-anchor="end" class="lbl">CF Realtime</text>
+  <rect x="588" y="380" width="130.5" height="14" rx="3" fill="#ef4444"/>
+  <text x="725" y="391" class="val" fill="#b91c1c">29 ms  (LK Cloud: 34 ms)</text>
+
+  <text x="32" y="428" class="foot">Sources: 2026-11-21 audio &amp; 2026-11-22 4K Cloudflare/LiveKit records, wave12 scoreboards, perfab261129.</text>
+</svg>
