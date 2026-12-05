@@ -799,7 +799,11 @@ def node_interfaces(run_id: str, node: dict) -> list[dict]:
 def under_watchdog(state: dict, node: dict) -> dict:
     """`node` as create_node takes it: with the lab's deadline, which
     becomes the instance's needletail-deadline tag."""
-    return {**node, "deadline_unix": state.get("watchdog_deadline_unix")}
+    return {
+        **node,
+        "deadline_unix": state.get("watchdog_deadline_unix"),
+        "watchdog_disabled": bool(state.get("watchdog_disabled")),
+    }
 
 
 def record_node(state_path: pathlib.Path, state: dict, created: dict) -> None:
@@ -813,12 +817,15 @@ def record_node(state_path: pathlib.Path, state: dict, created: dict) -> None:
 
 def create_node(api: Api, run_id: str, tag: str, image: str, key: str,
                 node: dict) -> dict:
-    if not node.get("deadline_unix"):
+    watchdog_disabled = bool(node.get("watchdog_disabled"))
+    if not watchdog_disabled and not node.get("deadline_unix"):
         # No instance exists outside a watchdog: its deadline is a tag of
         # the instance from the request that creates it.
         raise RuntimeError(f"{node['name']}: the lab has no watchdog deadline; "
                            "no instance is created outside the watchdog")
     label = f"ntsm-{run_id}-{node['name']}{node.get('name_suffix', '')}"
+    deadline_tag = ("needletail-hosted:indefinite" if watchdog_disabled
+                    else f"{DEADLINE_TAG}{int(node['deadline_unix'])}")
     body = {
         "region": node["region"],
         "type": node["type"],
@@ -831,7 +838,7 @@ def create_node(api: Api, run_id: str, tag: str, image: str, key: str,
             "needletail-qualification", tag,
             f"needletail-role:{node['role']}",
             f"needletail-site:{node['site']}",
-            f"{DEADLINE_TAG}{int(node['deadline_unix'])}",
+            deadline_tag,
         ],
     }
     response = None
@@ -2254,7 +2261,10 @@ def budget_check(state: dict, new: list[dict], budget_usd: float, spent_before_u
     now = time.time() if now is None else now
     deadline = state.get("watchdog_deadline_unix")
     if not deadline:
-        return False, {"why": "no watchdog deadline in the lab state"}
+        if state.get("watchdog_disabled"):
+            deadline = now + 3600
+        else:
+            return False, {"why": "no watchdog deadline in the lab state"}
     projection = billed(state, now, deadline, new)
     total = projection["usd"] + spent_before_usd + other_labs_usd
     figures = {"lab_projected_usd": projection["usd"], "spent_before_usd": spent_before_usd,
@@ -2658,6 +2668,8 @@ def watchdog_ensure(state: dict, state_path: pathlib.Path) -> list[str]:
     still wrong (empty when the watchdog is armed and its unit active). A
     deadline that has passed is armed all the same: the unit runs `down`
     at once."""
+    if state.get("watchdog_disabled"):
+        return []
     deadline = state.get("watchdog_deadline_unix")
     if not deadline:
         return ["the lab state has no watchdog deadline: arm it with `watchdog --hours`"]
@@ -2699,6 +2711,8 @@ def watchdog_problems(state: dict, now: float, max_life_hours: float | None = No
     more than `max_life_hours` of the lab's life (a deadline moved later,
     by `watchdog --hours` mid-run, would bill hours that no budget
     counted). Empty when a create may go ahead."""
+    if state.get("watchdog_disabled"):
+        return []
     deadline = state.get("watchdog_deadline_unix")
     if not deadline or deadline <= now:
         return ["the lab's watchdog is not armed (or its deadline has passed): "
