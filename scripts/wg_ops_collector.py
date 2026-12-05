@@ -145,8 +145,9 @@ def assemble_snapshot(
     )[:64]
     snapshot["topology_links"] = merged_links
     snapshot["link_observations"] = merged_links
-    if conns_by_key:
-        snapshot["connections"] = list(conns_by_key.values())[:128]
+    # Scrub raw socket/VLAN peer addresses so public status snapshots never leak private IPs.
+    snapshot.pop("connections", None)
+    snapshot.pop("peers", None)
     snapshot["streams"] = list(streams_by_id.values())[:64]
     snapshot["alerts"] = alerts[:32]
     snapshot["activity"] = activity[:64]

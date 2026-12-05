@@ -13,6 +13,13 @@
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
     }
 
+    # Restrict ops.wavey.io strictly to authenticated @wavey.ai staff.
+    # Unauthenticated browsers redirect to app.wavey.io/login; non-staff receive 403.
+    forward_auth {cloud_api_upstream} {
+        uri /v1/admin/ops-gate
+        header_up Host {upstream_hostport}
+    }
+
     # Live operations telemetry snapshot from local needletail-operations-collector
     handle /api/mesh* {
         reverse_proxy 127.0.0.1:{collector_port}
