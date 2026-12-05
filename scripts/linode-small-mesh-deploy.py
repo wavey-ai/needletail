@@ -8838,8 +8838,12 @@ def command_wg_sync(args: argparse.Namespace) -> None:
         ssh_path.parent.mkdir(parents=True, exist_ok=True)
         ssh_path.write_text(wg_mgmt.render_ssh_config(state["nodes"]), encoding="utf-8")
 
-    state_path = pathlib.Path(common.STATE_FILE)
+    state_path = common.state_path()
     state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    load_settings(
+        ["wg_mgmt_enabled=true", f"admin_bind_port={args.admin_port}"],
+        lab_run_id=state.get("run_id"),
+    )
     print(f"wg-sync: configured {len(peers)} peers on {args.wg_subnet}; wrote {targets_path}")
 
 

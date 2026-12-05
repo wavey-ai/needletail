@@ -8,6 +8,19 @@ pub const MIN_PLAN: &str = "g6-dedicated-2";
 pub const CONTRIBUTOR_PLAN: &str = "g6-dedicated-4";
 pub const DEFAULT_CLOUD_UI_URL: &str = "https://app.wavey.io";
 
+/// True when Mission Control should run as a public, read-only status page
+/// (served on `status.*` or with `?status=1`), hiding all cloud mutation views.
+pub fn is_status_page_mode(hostname: &str, search: &str) -> bool {
+    let host = hostname.trim().to_ascii_lowercase();
+    if host == "status.wavey.io" || host.starts_with("status.") {
+        return true;
+    }
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .any(|kv| kv == "status=1" || kv == "status=true" || kv == "readonly=1")
+}
+
 /// Maps a Needletail Operations (Leptos) page slug to the equivalent Wavey
 /// Cloud React dashboard URL.
 pub fn cloud_ui_url_for_slug(base: &str, slug: &str) -> String {
@@ -576,6 +589,9 @@ mod tests {
         assert_eq!(cloud_ui_url_for_slug("", "performance"), "https://app.wavey.io/metrics");
         assert_eq!(cloud_ui_url_for_slug("", "activity"), "https://app.wavey.io/logs");
         assert_eq!(cloud_ui_url_for_slug("", "overview"), "https://app.wavey.io/");
+        assert!(is_status_page_mode("status.wavey.io", ""));
+        assert!(is_status_page_mode("ops.wavey.io", "?status=1"));
+        assert!(!is_status_page_mode("ops.wavey.io", ""));
     }
 
     #[test]
