@@ -1,6 +1,6 @@
 # Codec and Transport Latencies
 
-Consolidated reference of measured audio/video codec and transport latencies across local macOS (`arm64`) qualification runs, dedicated Linode four-continent benchmarks, and the standalone 972-run 4K transport harness.
+Consolidated reference of measured audio/video codec and transport latencies across local macOS (`arm64`) qualification runs, dedicated Linode four-continent benchmarks, and the standalone 972-run 4K transport harness. Also available as a printable [2-page PDF](codec-and-transport-latencies.pdf).
 
 > **Methodology note:** Every number below comes from recorded Needletail, SoundKit, or `transport-bench` measurements. Local workstation observations are kept separate from regional (`gb-lon`) and intercontinental (`us-east`, `ap-northeast`, `ap-southeast`) cloud runs so path propagation is never conflated with codec or transport overhead.
 
