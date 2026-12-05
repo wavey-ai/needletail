@@ -348,11 +348,23 @@ class RunArchive:
 
     def _read(self, missing_ok: bool = False) -> dict | None:
         try:
-            return json.loads((self.path / MANIFEST).read_text())
+            manifest = json.loads((self.path / MANIFEST).read_text())
         except FileNotFoundError:
             if missing_ok:
                 return None
             raise ArchiveError(f"run {self.run_id!r} has no manifest")
+        if isinstance(manifest, dict):
+            manifest.setdefault("kind", "linode-lab")
+            manifest.setdefault("invocations", [])
+            manifest.setdefault("code_heads", {})
+            manifest.setdefault("deploy_settings", {})
+            manifest.setdefault("regions", [])
+            manifest.setdefault("files", [])
+            manifest.setdefault("refused", [])
+            manifest.setdefault("listener_steps", [])
+            manifest.setdefault("lab", {})
+            manifest.setdefault("collected", {"complete": False, "missing": []})
+        return manifest
 
     def _write(self, manifest: dict) -> None:
         manifest["updated_at_utc"] = utc_now()
