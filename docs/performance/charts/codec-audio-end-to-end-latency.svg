@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="440" viewBox="0 0 880 440" role="img" aria-labelledby="title desc">
+  <title id="title">Audio Codec and Delivery Lane Latency Comparison</title>
+  <desc id="desc">Horizontal bar chart showing p50 and p99 latencies in milliseconds across Needletail PCM, SoundKit Opus 1 ms, Opus 2.5 ms, FLAC 5 ms (UDP, WebTransport, LL-HLS), and LiveKit SFU, plus join-to-first-audio comparison.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .title { font: 800 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .sub { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+    .lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .lbl-sub { font: 500 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+    .val { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .axis-lbl { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+    .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 3 3; }
+    .axis { stroke: #94a3b8; stroke-width: 1.2; }
+    .legend { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #1e293b; }
+    .sec-t { font: 800 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; letter-spacing: 0.4px; }
+    .foot { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+  </style>
+
+  <rect class="bg" width="880" height="440" rx="10"/>
+
+  <!-- Header -->
+  <text x="32" y="36" class="title">Audio Codec &amp; Delivery Lane Latency (p50 / p99)</text>
+  <text x="32" y="56" class="sub">Measured end-to-end on dedicated Linode London nodes and local macOS arm64 loopback. Lower is better.</text>
+
+  <!-- Legend -->
+  <g transform="translate(32, 70)">
+    <rect x="0" y="0" width="11" height="11" rx="2.5" fill="#059669"/>
+    <text x="16" y="9.5" class="legend">Needletail p50</text>
+    <rect x="116" y="0" width="11" height="11" rx="2.5" fill="#a7f3d0" stroke="#059669" stroke-width="1"/>
+    <text x="132" y="9.5" class="legend">Needletail p99</text>
+    <rect x="234" y="0" width="11" height="11" rx="2.5" fill="#0284c7"/>
+    <text x="250" y="9.5" class="legend">Local macOS p50</text>
+    <rect x="366" y="0" width="11" height="11" rx="2.5" fill="#bae6fd" stroke="#0284c7" stroke-width="1"/>
+    <text x="382" y="9.5" class="legend">Local p99</text>
+    <rect x="458" y="0" width="11" height="11" rx="2.5" fill="#dc2626"/>
+    <text x="474" y="9.5" class="legend">LiveKit SFU (p50 / p99)</text>
+  </g>
+
+  <!-- Plot area: x from 244 (0 ms) to 652 (12 ms) => width 408px => 34 px/ms -->
+  <line x1="244" y1="95" x2="244" y2="334" class="axis"/>
+  <line x1="312" y1="95" x2="312" y2="334" class="grid"/>
+  <line x1="380" y1="95" x2="380" y2="334" class="grid"/>
+  <line x1="448" y1="95" x2="448" y2="334" class="grid"/>
+  <line x1="516" y1="95" x2="516" y2="334" class="grid"/>
+  <line x1="584" y1="95" x2="584" y2="334" class="grid"/>
+  <line x1="652" y1="95" x2="652" y2="334" class="grid"/>
+
+  <text x="244" y="349" text-anchor="middle" class="axis-lbl">0 ms</text>
+  <text x="312" y="349" text-anchor="middle" class="axis-lbl">2 ms</text>
+  <text x="380" y="349" text-anchor="middle" class="axis-lbl">4 ms</text>
+  <text x="448" y="349" text-anchor="middle" class="axis-lbl">6 ms</text>
+  <text x="516" y="349" text-anchor="middle" class="axis-lbl">8 ms</text>
+  <text x="584" y="349" text-anchor="middle" class="axis-lbl">10 ms</text>
+  <text x="652" y="349" text-anchor="middle" class="axis-lbl">12 ms</text>
+
+  <!-- Row 1: PCM 1 ms (London, clean) p50=1.4 (47.6px), p99=3.4 (115.6px) -->
+  <text x="234" y="114" text-anchor="end" class="lbl">PCM 48k/24b (1 ms, London)</text>
+  <rect x="244" y="102" width="115.6" height="17" rx="3" fill="#a7f3d0"/>
+  <rect x="244" y="102" width="47.6" height="17" rx="3" fill="#059669"/>
+  <text x="368" y="114.5" class="val" fill="#047857">1.4 / 3.4 ms  (0.00% missing @ 5% loss)</text>
+
+  <!-- Row 2: PCM 1 ms under 245 Mbps 4K60 load p50=2.17 (73.8px), p99=8.71 (296.1px) -->
+  <text x="234" y="143" text-anchor="end" class="lbl">PCM 1 ms + 245 Mbps 4K60</text>
+  <rect x="244" y="131" width="296.1" height="17" rx="3" fill="#a7f3d0"/>
+  <rect x="244" y="131" width="73.8" height="17" rx="3" fill="#059669"/>
+  <text x="548" y="143.5" class="val" fill="#047857">2.17 / 8.71 ms  (0 gaps)</text>
+
+  <!-- Row 3: SoundKit Opus 1 ms Custom (London) p50=2.4 (81.6px), p99=5.0 (170px) -->
+  <text x="234" y="172" text-anchor="end" class="lbl">SoundKit Opus 1 ms (London)</text>
+  <rect x="244" y="160" width="170.0" height="17" rx="3" fill="#a7f3d0"/>
+  <rect x="244" y="160" width="81.6" height="17" rx="3" fill="#059669"/>
+  <text x="422" y="172.5" class="val" fill="#047857">2.4 / 5.0 ms  (7.0 ms p99 @ 5% loss)</text>
+
+  <!-- Row 4: Opus 2.5 ms Standard (Needletail) p50=4.8 (163.2px), p99=7.7 (261.8px) -->
+  <text x="234" y="201" text-anchor="end" class="lbl">Opus 2.5 ms (Needletail)</text>
+  <rect x="244" y="189" width="261.8" height="17" rx="3" fill="#a7f3d0"/>
+  <rect x="244" y="189" width="163.2" height="17" rx="3" fill="#059669"/>
+  <text x="514" y="201.5" class="val">4.8 / 7.7 ms</text>
+
+  <!-- Row 5: Opus 2.5 ms Standard (LiveKit SFU) p50=4.9 (166.6px), p99=7.1 (241.4px) -->
+  <text x="234" y="230" text-anchor="end" class="lbl">Opus 2.5 ms (LiveKit SFU)</text>
+  <rect x="244" y="218" width="241.4" height="17" rx="3" fill="#fecaca"/>
+  <rect x="244" y="218" width="166.6" height="17" rx="3" fill="#dc2626"/>
+  <text x="494" y="230.5" class="val" fill="#b91c1c">4.9 / 7.1 ms  (1–5% drops under loss)</text>
+
+  <!-- Row 6: FLAC 5 ms Local arm64 UDP+FEC p50=4.93 (167.6px), p99=7.60 (258.4px) -->
+  <text x="234" y="259" text-anchor="end" class="lbl">FLAC 5 ms · UDP+FEC (macOS)</text>
+  <rect x="244" y="247" width="258.4" height="17" rx="3" fill="#bae6fd"/>
+  <rect x="244" y="247" width="167.6" height="17" rx="3" fill="#0284c7"/>
+  <text x="510" y="259.5" class="val" fill="#0369a1">4.93 / 7.60 ms</text>
+
+  <!-- Row 7: FLAC 5 ms Local arm64 WebTransport p50=5.04 (171.4px), p99=7.84 (266.6px) -->
+  <text x="234" y="288" text-anchor="end" class="lbl">FLAC 5 ms · WebTransport (macOS)</text>
+  <rect x="244" y="276" width="266.6" height="17" rx="3" fill="#bae6fd"/>
+  <rect x="244" y="276" width="171.4" height="17" rx="3" fill="#0284c7"/>
+  <text x="518" y="288.5" class="val" fill="#0369a1">5.04 / 7.84 ms  (+0.11 ms vs UDP)</text>
+
+  <!-- Row 8: FLAC 5 ms Local arm64 LL-HLS H3 p50=6.04 (205.4px), p99=10.84 (368.6px) -->
+  <text x="234" y="317" text-anchor="end" class="lbl">FLAC 5 ms · LL-HLS H3 (macOS)</text>
+  <rect x="244" y="305" width="368.6" height="17" rx="3" fill="#bae6fd"/>
+  <rect x="244" y="305" width="205.4" height="17" rx="3" fill="#0284c7"/>
+  <text x="620" y="317.5" class="val" fill="#0369a1">6.04 / 10.84 ms  (part avail)</text>
+
+  <!-- Bottom Inset Strip: Time-to-First-Audio -->
+  <rect x="32" y="366" width="816" height="44" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="48" y="384" class="sec-t">NEW LISTENER JOIN-TO-FIRST-AUDIO (MEDIAN)</text>
+  <text x="48" y="400" class="lbl-sub">London / NY / Tokyo / Sydney (Session waudio12)</text>
+
+  <rect x="355" y="376" width="26" height="11" rx="2.5" fill="#059669"/>
+  <text x="388" y="385" class="val" fill="#047857">Needletail UDP: 10–22 ms (7–16× faster join)</text>
+
+  <rect x="355" y="393" width="240" height="11" rx="2.5" fill="#dc2626"/>
+  <text x="602" y="402" class="val" fill="#b91c1c">LiveKit SFU: 161–162 ms</text>
+
+  <!-- Footer -->
+  <text x="32" y="428" class="foot">Sources: 20261126-4k-wave12-audio-scoreboard.md, 2026-11-29-perf-ab-4-continents.md, 2026-07-17-lossless-h3.md.</text>
+</svg>

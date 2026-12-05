@@ -1,7 +1,9 @@
 # Latency performance
 
 This page owns the detailed geographic latency tables and physical-path
-comparison. Use the canonical
+comparison. For the consolidated codec-by-codec and transport-by-transport
+latency matrix (with SVG charts), see
+[codec and transport latencies](codec-and-transport-latencies.md). Use the canonical
 [current performance state and gaps](current-state-and-gaps.md) for the latest
 cross-layer capacity interpretation, current bottleneck, supported claims, and
 ordered next work. The
