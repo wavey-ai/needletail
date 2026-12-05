@@ -3979,6 +3979,8 @@ def render(state: dict, lab_settings: dict, plan: dict) -> dict[str, dict]:
             args += cache_mesh_args(node, settings, state)
             args += ["--edge-http3"]
             extra = list(settings["extra_edge_args"])
+            if "--playback-base-url" in flag_names(extra):
+                args = strip_flag_pair(args, "--playback-base-url")
             if settings.get("wg_mgmt_enabled") and node.get("wg_ipv4") and "--admin-bind" in args:
                 extra = strip_flag_pair(extra, "--admin-bind")
             if node["name"] in feed["edges"]:
