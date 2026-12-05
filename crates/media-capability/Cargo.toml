@@ -18,7 +18,7 @@ media-object = "0.1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Same MSRV lock for ed25519-dalek's key-material hygiene dependency.
-zeroize = { version = "=1.8.1", default-features = false }
+zeroize = { version = "1.8", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
