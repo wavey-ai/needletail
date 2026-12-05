@@ -3979,6 +3979,8 @@ def render(state: dict, lab_settings: dict, plan: dict) -> dict[str, dict]:
             args += cache_mesh_args(node, settings, state)
             args += ["--edge-http3"]
             extra = list(settings["extra_edge_args"])
+            if settings.get("wg_mgmt_enabled") and node.get("wg_ipv4") and "--admin-bind" in args:
+                extra = strip_flag_pair(extra, "--admin-bind")
             if node["name"] in feed["edges"]:
                 switches, pairs = fast_edge_args(feed["edges"][node["name"]], services, settings)
                 given = flag_names(extra)
@@ -4095,6 +4097,23 @@ ip -4 -br addr show | awk '{print $1"="$3}' | tr '\n' ' '
 """
 
 
+def strip_flag_pair(extra: list[str], flag_name: str) -> list[str]:
+    """Remove `--flag value` (or `--flag=value`) from an extra-args list."""
+    out: list[str] = []
+    i = 0
+    while i < len(extra):
+        tok = extra[i]
+        if tok == flag_name:
+            i += 2 if (i + 1 < len(extra) and not extra[i + 1].startswith("--")) else 1
+            continue
+        if tok.startswith(flag_name + "="):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def unit_text(service: str, rust_log: str, settings: dict, vpu: bool = False) -> str:
     description = ("Needletail contributor" if service == "needletail-contrib"
                    else "Needletail AV Mesh node")
@@ -4143,6 +4162,7 @@ Type=simple
 User=needletail
 Group=needletail
 {vpu_group_line}Environment=RUST_LOG={rust_log}
+EnvironmentFile=-{NODE_ETC}/edge-auth.env
 {thread_line}ExecStart=/usr/local/bin/needletail-run-args /etc/needletail/{service}.args
 Restart=always
 RestartSec=1
@@ -4874,6 +4894,20 @@ def stage_node(node: dict, service: str, key: str, files: dict[str, str]) -> Non
                     "/usr/local/share/ca-certificates/needletail-qualification.crt")
     common.rsync_to(node, [str(path) for path in named.values()], f"{NODE_ETC}/")
     common.rsync_to(node, [str(activate)], ACTIVATE_PATH)
+    edge_auth_bearer = os.environ.get("NEEDLETAIL_EDGE_AUTH_BEARER", "").strip()
+    edge_auth_env_cmds: list[str] = []
+    if edge_auth_bearer:
+        env_tmp = staging / "edge-auth.env"
+        env_tmp.write_text(f"NEEDLETAIL_EDGE_AUTH_BEARER={edge_auth_bearer}\n", encoding="utf-8")
+        env_tmp.chmod(0o600)
+        try:
+            common.rsync_to(node, [str(env_tmp)], f"{NODE_ETC}/edge-auth.env")
+        finally:
+            env_tmp.unlink(missing_ok=True)
+        edge_auth_env_cmds = [
+            f"chown root:needletail {NODE_ETC}/edge-auth.env",
+            f"chmod 640 {NODE_ETC}/edge-auth.env",
+        ]
     expected = {f"{remote}/{path.name}": sha256_file(path) for path in binaries}
     expected.update({remote_path: sha256_file(path) for remote_path, path in named.items()})
     expected[ACTIVATE_PATH] = sha256_text(ACTIVATE_SCRIPT)
@@ -4885,6 +4919,7 @@ def stage_node(node: dict, service: str, key: str, files: dict[str, str]) -> Non
         "/usr/local/share/ca-certificates/needletail-qualification.crt",
         f"chmod 600 {NODE_ETC}/tls/privkey.pem",
         f"chmod 644 {' '.join(sorted(named))}",
+        *edge_auth_env_cmds,
         f"chmod 755 {ACTIVATE_PATH}",
         f"touch {remote}",
         PRUNE_BUILDS,
