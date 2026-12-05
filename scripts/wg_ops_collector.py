@@ -69,7 +69,10 @@ def assemble_snapshot(
     base: dict[str, Any] | None = None
     nodes_by_id: dict[str, dict[str, Any]] = {}
     edges_by_id: dict[str, dict[str, Any]] = {}
+    relay_by_id: dict[str, dict[str, Any]] = {}
     streams_by_id: dict[str, dict[str, Any]] = {}
+    links_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    conns_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     alerts: list[dict[str, Any]] = []
     activity: list[dict[str, Any]] = []
     online_count = 0
@@ -91,9 +94,35 @@ def assemble_snapshot(
             if isinstance(e, dict):
                 key = str(e.get("service_id") or e.get("node_id") or target.get("name") or len(edges_by_id))
                 edges_by_id[key] = e
+        for r in payload.get("relay_nodes") or []:
+            if isinstance(r, dict) and r.get("node_id"):
+                relay_by_id[str(r["node_id"])] = r
         for s in payload.get("streams") or []:
             if isinstance(s, dict) and s.get("stream_id") is not None:
                 streams_by_id[str(s["stream_id"])] = s
+        for link in payload.get("topology_links") or []:
+            if isinstance(link, dict) and link.get("from_node_id") and link.get("to_node_id"):
+                lk = (str(link["from_node_id"]), str(link["to_node_id"]), str(link.get("role") or "primary"))
+                links_by_key[lk] = dict(link)
+        for obs in payload.get("link_observations") or []:
+            if isinstance(obs, dict) and obs.get("from_node_id") and obs.get("to_node_id"):
+                lk = (str(obs["from_node_id"]), str(obs["to_node_id"]), str(obs.get("role") or "primary"))
+                prev = links_by_key.get(lk)
+                prev_ts = int(prev.get("observed_unix_ms") or 0) if prev else -1
+                cur_ts = int(obs.get("observed_unix_ms") or 0)
+                if prev is None or cur_ts >= prev_ts:
+                    entry = dict(obs)
+                    if entry.get("rtt_us") is None and isinstance(entry.get("rtt_ms"), (int, float)):
+                        entry["rtt_us"] = int(round(float(entry["rtt_ms"]) * 1000.0))
+                    if not entry.get("reporting"):
+                        entry["reporting"] = str(entry.get("method") or "measured")
+                    if entry.get("state") == "measured":
+                        entry["state"] = "healthy"
+                    links_by_key[lk] = entry
+        for c in payload.get("connections") or []:
+            if isinstance(c, dict) and c.get("source_node_id") and c.get("target_node_id"):
+                ck = (str(c["source_node_id"]), str(c["target_node_id"]))
+                conns_by_key[ck] = c
         for a in payload.get("alerts") or []:
             if isinstance(a, dict):
                 alerts.append(a)
@@ -106,11 +135,26 @@ def assemble_snapshot(
     snapshot["updated_unix_ms"] = ts
     snapshot["service"] = snapshot.get("service") or "needletail-wg-ops-collector"
     snapshot["status"] = "ok" if online_count > 0 or contrib_payload is not None else "awaiting_nodes"
-    snapshot["nodes"] = list(nodes_by_id.values())[:64]
-    snapshot["edge_services"] = list(edges_by_id.values())[:64]
+    snapshot["nodes"] = sorted(nodes_by_id.values(), key=lambda n: str(n.get("node_id") or ""))[:64]
+    snapshot["edge_services"] = sorted(edges_by_id.values(), key=lambda e: str(e.get("node_id") or e.get("service_id") or ""))[:64]
+    if relay_by_id:
+        snapshot["relay_nodes"] = sorted(relay_by_id.values(), key=lambda r: str(r.get("node_id") or ""))[:64]
+    merged_links = sorted(
+        links_by_key.values(),
+        key=lambda l: (str(l.get("from_node_id") or ""), str(l.get("to_node_id") or ""), str(l.get("role") or "")),
+    )[:64]
+    snapshot["topology_links"] = merged_links
+    snapshot["link_observations"] = merged_links
+    if conns_by_key:
+        snapshot["connections"] = list(conns_by_key.values())[:128]
     snapshot["streams"] = list(streams_by_id.values())[:64]
     snapshot["alerts"] = alerts[:32]
     snapshot["activity"] = activity[:64]
+    agg = dict(snapshot.get("aggregate") or {})
+    agg["node_count"] = len(nodes_by_id)
+    agg["healthy_nodes"] = online_count
+    agg["edge_service_count"] = len(edges_by_id)
+    snapshot["aggregate"] = agg
     if contrib_payload is not None:
         snapshot["contributor"] = contrib_payload
     snapshot["orchestration"] = {
@@ -120,7 +164,14 @@ def assemble_snapshot(
             "nodes_current": online_count,
             "nodes_stale": max(0, total_count - online_count),
             "nodes_awaiting": 0 if total_count > 0 else 1,
-        }
+        },
+        "telemetry_collection": {
+            "mode": "wireguard-https-pull",
+            "single_fleet_poller": True,
+            "sources_expected": total_count,
+            "sources_current": online_count,
+            "sources_stale": max(0, total_count - online_count),
+        },
     }
     return snapshot
 

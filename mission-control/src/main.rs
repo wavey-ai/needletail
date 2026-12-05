@@ -3329,7 +3329,7 @@ mod app {
                 latitude: 37.5665,
                 longitude: 126.9780,
             }),
-            "eu-west" | "europe-west2" => Some(CloudRegionLocation {
+            "gb-lon" | "eu-west" | "europe-west2" => Some(CloudRegionLocation {
                 label: "London",
                 provider: "Linode",
                 latitude: 51.5074,
@@ -3341,11 +3341,35 @@ mod app {
                 latitude: 52.3676,
                 longitude: 4.9041,
             }),
-            "eu-central" => Some(CloudRegionLocation {
+            "de-fra-2" | "eu-central" => Some(CloudRegionLocation {
                 label: "Frankfurt",
                 provider: "Linode",
                 latitude: 50.1109,
                 longitude: 8.6821,
+            }),
+            "fr-par" => Some(CloudRegionLocation {
+                label: "Paris",
+                provider: "Linode",
+                latitude: 48.8566,
+                longitude: 2.3522,
+            }),
+            "se-sto" => Some(CloudRegionLocation {
+                label: "Stockholm",
+                provider: "Linode",
+                latitude: 59.3293,
+                longitude: 18.0686,
+            }),
+            "it-mil" => Some(CloudRegionLocation {
+                label: "Milan",
+                provider: "Linode",
+                latitude: 45.4642,
+                longitude: 9.1900,
+            }),
+            "es-mad" => Some(CloudRegionLocation {
+                label: "Madrid",
+                provider: "Linode",
+                latitude: 40.4168,
+                longitude: -3.7038,
             }),
             "us-east" => Some(CloudRegionLocation {
                 label: "New York",
@@ -3353,11 +3377,47 @@ mod app {
                 latitude: 40.7128,
                 longitude: -74.0060,
             }),
+            "us-ord" => Some(CloudRegionLocation {
+                label: "Chicago",
+                provider: "Linode",
+                latitude: 41.8781,
+                longitude: -87.6298,
+            }),
+            "us-mia" => Some(CloudRegionLocation {
+                label: "Miami",
+                provider: "Linode",
+                latitude: 25.7617,
+                longitude: -80.1918,
+            }),
             "us-central" => Some(CloudRegionLocation {
                 label: "Dallas",
                 provider: "Linode",
                 latitude: 32.7767,
                 longitude: -96.7970,
+            }),
+            "us-lax" => Some(CloudRegionLocation {
+                label: "Los Angeles",
+                provider: "Linode",
+                latitude: 34.0522,
+                longitude: -118.2437,
+            }),
+            "us-west" => Some(CloudRegionLocation {
+                label: "Fremont",
+                provider: "Linode",
+                latitude: 37.5485,
+                longitude: -121.9886,
+            }),
+            "us-sea" => Some(CloudRegionLocation {
+                label: "Seattle",
+                provider: "Linode",
+                latitude: 47.6062,
+                longitude: -122.3321,
+            }),
+            "ca-central" => Some(CloudRegionLocation {
+                label: "Toronto",
+                provider: "Linode",
+                latitude: 43.6532,
+                longitude: -79.3832,
             }),
             "br-gru" => Some(CloudRegionLocation {
                 label: "São Paulo",
