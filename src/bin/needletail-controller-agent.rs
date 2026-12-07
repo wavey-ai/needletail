@@ -267,6 +267,7 @@ impl VoterProber {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    needletail::pqc_tls::install_pqc_crypto_provider();
     let args = Args::parse();
     validate_args(&args)?;
     ensure_secure_state_parent(&args.assignment_file)?;

@@ -35,7 +35,9 @@ pub use identity::{
     IdentityAuthorizationClient, IdentityAuthorizationTransport, IdentityTransportError,
     P01HmacIdentityClient, SignedIdentityRequest, SignedIdentityResponse,
 };
-pub use issuer::{Ed25519CapabilityIssuer, JwkPublicKey, JwksView, RetiringPublicKey};
+pub use issuer::{
+    Ed25519CapabilityIssuer, HybridPqcCapabilityIssuer, JwkPublicKey, JwksView, RetiringPublicKey,
+};
 pub use policy::{ClientLifetimeClass, LifetimePolicy};
 pub use route::{
     AdmissionClientProfile, Codec, DeadlineClass, RouteAdmission, RouteCandidate,

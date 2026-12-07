@@ -9,6 +9,7 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use aws_lc_rs::signature::{VerificationAlgorithm, ML_DSA_65};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -22,18 +23,34 @@ use media_object::{
 };
 use serde::{de, Deserialize, Deserializer, Serialize};
 
-/// Required protected `alg` value for every v1 capability.
+/// Required protected `alg` value for every v1 classical capability.
 pub const PROTECTED_ALGORITHM: &str = "EdDSA";
+/// Required protected `alg` value for every hybrid post-quantum capability
+/// (Ed25519 + NIST FIPS 204 ML-DSA-65).
+pub const PROTECTED_HYBRID_PQC_ALGORITHM: &str = "Ed25519+ML-DSA-65";
 /// Required protected `typ` value for every v1 capability.
 pub const PROTECTED_TOKEN_TYPE: &str = "needletail-media-capability+jwt";
 /// Maximum encoded size of a protected header segment.
 pub const MAX_PROTECTED_HEADER_SEGMENT_BYTES: usize = 1_368;
 /// Maximum encoded size of the bounded media-control payload segment.
 pub const MAX_CLAIMS_SEGMENT_BYTES: usize = MEDIA_CONTROL_MAX_JSON_BYTES.div_ceil(3) * 4;
-/// Maximum total byte length of one compact capability.
+/// Maximum total byte length of one compact v1 (Ed25519) capability.
 pub const MAX_COMPACT_JWS_BYTES: usize = MAX_PROTECTED_HEADER_SEGMENT_BYTES
     + MAX_CLAIMS_SEGMENT_BYTES
     + ED25519_SIGNATURE_SEGMENT_BYTES
+    + 2;
+/// FIPS 204 ML-DSA-65 public key length in bytes.
+pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1_952;
+/// FIPS 204 ML-DSA-65 signature length in bytes.
+pub const ML_DSA_65_SIGNATURE_BYTES: usize = 3_309;
+/// Combined Ed25519 (64 B) + ML-DSA-65 (3,309 B) signature length in bytes.
+pub const HYBRID_PQC_SIGNATURE_BYTES: usize = ED25519_SIGNATURE_BYTES + ML_DSA_65_SIGNATURE_BYTES;
+/// Exact unpadded base64url segment length of a hybrid Ed25519+ML-DSA-65 signature.
+pub const HYBRID_PQC_SIGNATURE_SEGMENT_BYTES: usize = 4_498;
+/// Maximum total byte length of one compact hybrid post-quantum capability.
+pub const MAX_HYBRID_PQC_COMPACT_JWS_BYTES: usize = MAX_PROTECTED_HEADER_SEGMENT_BYTES
+    + MAX_CLAIMS_SEGMENT_BYTES
+    + HYBRID_PQC_SIGNATURE_SEGMENT_BYTES
     + 2;
 
 const MAX_KEY_ID_BYTES: usize = 128;
@@ -216,8 +233,16 @@ pub enum VerificationKeyState {
     Retiring { accept_until: i64 },
 }
 
+enum VerificationKeyMaterial {
+    Ed25519(VerifyingKey),
+    HybridEd25519MlDsa65 {
+        ed25519: VerifyingKey,
+        ml_dsa_65_public_key: Vec<u8>,
+    },
+}
+
 struct VerificationKeyEntry {
-    key: VerifyingKey,
+    key: VerificationKeyMaterial,
     state: VerificationKeyState,
 }
 
@@ -270,6 +295,65 @@ impl VerificationKeyring {
         )
     }
 
+    /// Insert one active hybrid post-quantum (`Ed25519+ML-DSA-65`) public key.
+    ///
+    /// Tokens verified against this key MUST use `alg: "Ed25519+ML-DSA-65"` and
+    /// satisfy BOTH Ed25519 and FIPS 204 ML-DSA-65 verification (downgrade to
+    /// classical `EdDSA` is rejected).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid/duplicate key ID or invalid public key.
+    pub fn insert_active_hybrid_pqc(
+        &mut self,
+        key_id: impl Into<String>,
+        ed25519_public_key: [u8; 32],
+        ml_dsa_65_public_key: Vec<u8>,
+    ) -> Result<()> {
+        self.insert_hybrid_pqc(
+            key_id,
+            ed25519_public_key,
+            ml_dsa_65_public_key,
+            VerificationKeyState::Active,
+        )
+    }
+
+    /// Insert a retiring hybrid post-quantum (`Ed25519+ML-DSA-65`) public key
+    /// accepted during an explicit overlap window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid deadline, key ID, duplicate, or key.
+    pub fn insert_retiring_hybrid_pqc(
+        &mut self,
+        key_id: impl Into<String>,
+        ed25519_public_key: [u8; 32],
+        ml_dsa_65_public_key: Vec<u8>,
+        accept_until: i64,
+    ) -> Result<()> {
+        if !(1..=MAX_EXACT_UNIX_SECONDS).contains(&accept_until) {
+            return Err(CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::InvalidConfiguration,
+                "accept_until",
+                "retiring-key deadline must be a positive exact Unix second",
+            ));
+        }
+        self.insert_hybrid_pqc(
+            key_id,
+            ed25519_public_key,
+            ml_dsa_65_public_key,
+            VerificationKeyState::Retiring { accept_until },
+        )
+    }
+
+    /// Return whether any configured key uses hybrid post-quantum signatures.
+    #[must_use]
+    pub fn has_hybrid_pqc_keys(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| matches!(entry.key, VerificationKeyMaterial::HybridEd25519MlDsa65 { .. }))
+    }
+
     /// Return the number of configured public verification keys.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -298,7 +382,51 @@ impl VerificationKeyring {
         })?;
         match self.entries.entry(key_id) {
             Entry::Vacant(entry) => {
-                entry.insert(VerificationKeyEntry { key, state });
+                entry.insert(VerificationKeyEntry {
+                    key: VerificationKeyMaterial::Ed25519(key),
+                    state,
+                });
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::DuplicateKey,
+                "kid",
+                "verification key ID is already configured",
+            )),
+        }
+    }
+
+    fn insert_hybrid_pqc(
+        &mut self,
+        key_id: impl Into<String>,
+        ed25519_public_key: [u8; 32],
+        ml_dsa_65_public_key: Vec<u8>,
+        state: VerificationKeyState,
+    ) -> Result<()> {
+        let key_id = KeyId::new(key_id)?;
+        let ed25519 = VerifyingKey::from_bytes(&ed25519_public_key).map_err(|_error| {
+            CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::InvalidVerificationKey,
+                "public_key",
+                "bytes are not a valid Ed25519 public key",
+            )
+        })?;
+        if ml_dsa_65_public_key.len() != ML_DSA_65_PUBLIC_KEY_BYTES {
+            return Err(CapabilityVerifierError::new(
+                CapabilityVerifierErrorCode::InvalidVerificationKey,
+                "ml_dsa_65_public_key",
+                "ML-DSA-65 public key must be exactly 1952 bytes",
+            ));
+        }
+        match self.entries.entry(key_id) {
+            Entry::Vacant(entry) => {
+                entry.insert(VerificationKeyEntry {
+                    key: VerificationKeyMaterial::HybridEd25519MlDsa65 {
+                        ed25519,
+                        ml_dsa_65_public_key,
+                    },
+                    state,
+                });
                 Ok(())
             }
             Entry::Occupied(_) => Err(CapabilityVerifierError::new(
@@ -556,18 +684,26 @@ impl MediaCapabilityVerifier {
     }
 
     fn verify_signature_and_claims(&self, compact_jws: &str, now: i64) -> Result<VerifiedClaims> {
-        let parts = CompactParts::parse(compact_jws)?;
+        let max_bytes = if self.keyring.has_hybrid_pqc_keys() {
+            MAX_HYBRID_PQC_COMPACT_JWS_BYTES
+        } else {
+            MAX_COMPACT_JWS_BYTES
+        };
+        let parts = CompactParts::parse(compact_jws, max_bytes)?;
         validate_segment_syntax(
             "protected_header",
             parts.protected_header,
             MAX_PROTECTED_HEADER_SEGMENT_BYTES,
         )?;
         validate_segment_syntax("claims", parts.claims, MAX_CLAIMS_SEGMENT_BYTES)?;
-        if parts.signature.len() != ED25519_SIGNATURE_SEGMENT_BYTES {
+        let expected_sig_len_ok = parts.signature.len() == ED25519_SIGNATURE_SEGMENT_BYTES
+            || (self.keyring.has_hybrid_pqc_keys()
+                && parts.signature.len() == HYBRID_PQC_SIGNATURE_SEGMENT_BYTES);
+        if !expected_sig_len_ok {
             return Err(CapabilityVerifierError::new(
                 CapabilityVerifierErrorCode::NonCanonicalBase64Url,
                 "signature",
-                "Ed25519 signature segment must be exactly 86 unpadded characters",
+                "signature segment length does not match Ed25519 or hybrid Ed25519+ML-DSA-65",
             ));
         }
 
@@ -578,18 +714,73 @@ impl MediaCapabilityVerifier {
         )?;
         let protected_header = parse_protected_header(&protected_bytes)?;
         let entry = self.keyring.accepted(&protected_header.kid, now)?;
-        let signature = decode_canonical_signature(parts.signature)?;
 
-        entry
-            .key
-            .verify_strict(parts.signing_input, &signature)
-            .map_err(|_error| {
-                CapabilityVerifierError::new(
-                    CapabilityVerifierErrorCode::InvalidSignature,
-                    "signature",
-                    "Ed25519 signature verification failed",
-                )
-            })?;
+        match &entry.key {
+            VerificationKeyMaterial::Ed25519(ed_key) => {
+                if protected_header.alg != PROTECTED_ALGORITHM {
+                    return Err(CapabilityVerifierError::new(
+                        CapabilityVerifierErrorCode::InvalidProtectedHeader,
+                        "alg",
+                        "classical Ed25519 key requires alg EdDSA",
+                    ));
+                }
+                if parts.signature.len() != ED25519_SIGNATURE_SEGMENT_BYTES {
+                    return Err(CapabilityVerifierError::new(
+                        CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+                        "signature",
+                        "Ed25519 signature segment must be exactly 86 unpadded characters",
+                    ));
+                }
+                let signature = decode_canonical_signature(parts.signature)?;
+                ed_key
+                    .verify_strict(parts.signing_input, &signature)
+                    .map_err(|_error| {
+                        CapabilityVerifierError::new(
+                            CapabilityVerifierErrorCode::InvalidSignature,
+                            "signature",
+                            "Ed25519 signature verification failed",
+                        )
+                    })?;
+            }
+            VerificationKeyMaterial::HybridEd25519MlDsa65 {
+                ed25519,
+                ml_dsa_65_public_key,
+            } => {
+                if protected_header.alg != PROTECTED_HYBRID_PQC_ALGORITHM {
+                    return Err(CapabilityVerifierError::new(
+                        CapabilityVerifierErrorCode::InvalidProtectedHeader,
+                        "alg",
+                        "hybrid post-quantum key requires alg Ed25519+ML-DSA-65",
+                    ));
+                }
+                if parts.signature.len() != HYBRID_PQC_SIGNATURE_SEGMENT_BYTES {
+                    return Err(CapabilityVerifierError::new(
+                        CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+                        "signature",
+                        "hybrid Ed25519+ML-DSA-65 signature segment must be exactly 4498 unpadded characters",
+                    ));
+                }
+                let (ed_sig, pq_sig) = decode_canonical_hybrid_signature(parts.signature)?;
+                ed25519
+                    .verify_strict(parts.signing_input, &ed_sig)
+                    .map_err(|_error| {
+                        CapabilityVerifierError::new(
+                            CapabilityVerifierErrorCode::InvalidSignature,
+                            "signature",
+                            "hybrid Ed25519 signature verification failed",
+                        )
+                    })?;
+                ML_DSA_65
+                    .verify_sig(ml_dsa_65_public_key, parts.signing_input, &pq_sig)
+                    .map_err(|_error| {
+                        CapabilityVerifierError::new(
+                            CapabilityVerifierErrorCode::InvalidSignature,
+                            "signature",
+                            "hybrid FIPS 204 ML-DSA-65 signature verification failed",
+                        )
+                    })?;
+            }
+        }
 
         // Signature authentication intentionally precedes payload decoding and
         // all claims parsing.
@@ -650,11 +841,11 @@ fn parse_protected_header(input: &[u8]) -> Result<ProtectedHeader> {
             "protected header is not the closed v1 JSON object",
         )
     })?;
-    if header.alg != PROTECTED_ALGORITHM {
+    if header.alg != PROTECTED_ALGORITHM && header.alg != PROTECTED_HYBRID_PQC_ALGORITHM {
         return Err(CapabilityVerifierError::new(
             CapabilityVerifierErrorCode::InvalidProtectedHeader,
             "alg",
-            "protected algorithm must be exactly EdDSA",
+            "protected algorithm must be EdDSA or Ed25519+ML-DSA-65",
         ));
     }
     if header.typ != PROTECTED_TOKEN_TYPE {
@@ -689,8 +880,8 @@ struct CompactParts<'a> {
 }
 
 impl<'a> CompactParts<'a> {
-    fn parse(compact: &'a str) -> Result<Self> {
-        if compact.len() > MAX_COMPACT_JWS_BYTES {
+    fn parse(compact: &'a str, max_bytes: usize) -> Result<Self> {
+        if compact.len() > max_bytes {
             return Err(CapabilityVerifierError::new(
                 CapabilityVerifierErrorCode::SegmentTooLarge,
                 "compact_jws",
@@ -772,6 +963,34 @@ fn decode_canonical_signature(segment: &str) -> Result<Signature> {
         ));
     }
     Ok(Signature::from_bytes(&signature_bytes))
+}
+
+fn decode_canonical_hybrid_signature(segment: &str) -> Result<(Signature, Vec<u8>)> {
+    let decoded = URL_SAFE_NO_PAD.decode(segment).map_err(|_error| {
+        CapabilityVerifierError::new(
+            CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+            "signature",
+            "segment is not canonical unpadded base64url",
+        )
+    })?;
+    if decoded.len() != HYBRID_PQC_SIGNATURE_BYTES {
+        return Err(CapabilityVerifierError::new(
+            CapabilityVerifierErrorCode::InvalidSignature,
+            "signature",
+            "hybrid signature must be exactly 64-byte Ed25519 + 3309-byte ML-DSA-65",
+        ));
+    }
+    if URL_SAFE_NO_PAD.encode(&decoded) != segment {
+        return Err(CapabilityVerifierError::new(
+            CapabilityVerifierErrorCode::NonCanonicalBase64Url,
+            "signature",
+            "segment has a non-canonical base64url representation",
+        ));
+    }
+    let mut ed_bytes = [0_u8; ED25519_SIGNATURE_BYTES];
+    ed_bytes.copy_from_slice(&decoded[..ED25519_SIGNATURE_BYTES]);
+    let pq_bytes = decoded[ED25519_SIGNATURE_BYTES..].to_vec();
+    Ok((Signature::from_bytes(&ed_bytes), pq_bytes))
 }
 
 fn validate_segment_syntax(field: &'static str, segment: &str, maximum: usize) -> Result<()> {

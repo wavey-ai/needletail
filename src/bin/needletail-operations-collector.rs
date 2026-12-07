@@ -96,6 +96,7 @@ struct PreparedSource {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    needletail::pqc_tls::install_pqc_crypto_provider();
     let args = Args::parse();
     if args.poll_interval_ms == 0 || args.request_timeout_ms == 0 {
         bail!("Operations poll and request timeouts must be positive");
