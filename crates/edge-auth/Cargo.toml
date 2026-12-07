@@ -1,6 +1,7 @@
 [package]
 name = "needletail-edge-auth"
-version = "0.1.0"
+version = "0.2.0"
+publish = false
 edition = "2021"
 license-file = "../../LICENSE"
 description = "Ultra-low-latency fast-MAC capability verification, 1s ArcSwap revocation/epoch sync, and authoritative per-tenant edge metering for Needletail"

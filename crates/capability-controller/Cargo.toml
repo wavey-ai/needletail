@@ -1,6 +1,7 @@
 [package]
 name = "capability-controller"
 version = "0.2.0"
+publish = false
 edition = "2021"
 rust-version = "1.81"
 license-file = "../../LICENSE"

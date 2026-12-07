@@ -1,6 +1,7 @@
 [package]
 name = "needletail-live"
-version = "0.1.0"
+version = "0.2.0"
+publish = false
 edition = "2021"
 default-run = "needletail"
 license-file = "LICENSE"
