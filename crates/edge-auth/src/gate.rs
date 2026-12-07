@@ -15,6 +15,10 @@ use subtle::ConstantTimeEq;
 
 pub const DEFAULT_MAX_CACHED_SESSIONS: usize = 262_144;
 pub const DEFAULT_CLOCK_SKEW_SEC: u64 = 5;
+/// Minimum interval (seconds) between opportunistic inline cache prunes under
+/// session-cache saturation so `authorize_raw` never runs stop-the-world
+/// `DashMap::retain` on every request (`[P2-05]`).
+pub const DEFAULT_PRUNE_INTERVAL_SEC: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthorizedSession {
@@ -71,6 +75,7 @@ struct EdgeAuthGateInner {
     cache: DashMap<u64, CachedTicket>,
     max_cached_sessions: usize,
     clock_skew_sec: u64,
+    last_prune_sec: AtomicU64,
     meter: TenantMeter,
     metrics: AuthMetrics,
 }
@@ -96,6 +101,7 @@ impl EdgeAuthGate {
                 cache: DashMap::new(),
                 max_cached_sessions: max_cached_sessions.max(64),
                 clock_skew_sec,
+                last_prune_sec: AtomicU64::new(0),
                 meter: TenantMeter::new(),
                 metrics: AuthMetrics::default(),
             }),
@@ -143,12 +149,32 @@ impl EdgeAuthGate {
 
     /// Evicts expired entries from the session cache (call periodically, e.g. every 30s).
     pub fn prune_expired(&self, now_sec: u64) -> usize {
+        self.inner.last_prune_sec.store(now_sec, Ordering::Relaxed);
         let before = self.inner.cache.len();
         let skew = self.inner.clock_skew_sec;
         self.inner
             .cache
             .retain(|_, v| u64::from(v.session.exp_sec).saturating_add(skew) >= now_sec);
         before.saturating_sub(self.inner.cache.len())
+    }
+
+    /// Rate-limited prune guard so saturated caches never trigger a
+    /// stop-the-world `DashMap::retain` on every request (`[P2-05]`).
+    /// Only one caller per `min_interval_sec` wins the CAS and runs the sweep.
+    pub fn prune_expired_if_due(&self, now_sec: u64, min_interval_sec: u64) -> usize {
+        let last = self.inner.last_prune_sec.load(Ordering::Relaxed);
+        if last != 0 && now_sec.saturating_sub(last) < min_interval_sec {
+            return 0;
+        }
+        if self
+            .inner
+            .last_prune_sec
+            .compare_exchange(last, now_sec.max(1), Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return 0;
+        }
+        self.prune_expired(now_sec)
     }
 
     #[inline]
@@ -257,7 +283,7 @@ impl EdgeAuthGate {
 
         let session = AuthorizedSession::from(claims);
         if self.inner.cache.len() >= self.inner.max_cached_sessions {
-            self.prune_expired(now_sec);
+            self.prune_expired_if_due(now_sec, DEFAULT_PRUNE_INTERVAL_SEC);
         }
         if self.inner.cache.len() < self.inner.max_cached_sessions {
             let mut mac = [0u8; TICKET_MAC_BYTES];
@@ -296,6 +322,17 @@ pub fn extract_ticket_from_http<'a>(
     auth_header: Option<&'a str>,
     query: Option<&'a str>,
 ) -> Option<&'a str> {
+    extract_ticket_from_http_or_cookie(auth_header, None, query)
+}
+
+/// Extract a ticket from an `Authorization: Bearer <ticket>` header, a
+/// `Cookie: ... ntl1=<ticket>` header (`[P0-06]` so `.m3u8` bodies do not need
+/// per-viewer `?t=` rewriting), or `?t=<ticket>` / `?token=<ticket>` query params.
+pub fn extract_ticket_from_http_or_cookie<'a>(
+    auth_header: Option<&'a str>,
+    cookie_header: Option<&'a str>,
+    query: Option<&'a str>,
+) -> Option<&'a str> {
     if let Some(h) = auth_header {
         let trimmed = h.trim();
         if let Some(rest) = trimmed
@@ -305,6 +342,17 @@ pub fn extract_ticket_from_http<'a>(
             let tok = rest.trim();
             if !tok.is_empty() {
                 return Some(tok);
+            }
+        }
+    }
+    if let Some(cookies) = cookie_header {
+        for pair in cookies.split(';') {
+            let trimmed = pair.trim();
+            if let Some(raw_val) = trimmed.strip_prefix("ntl1=") {
+                let tok = raw_val.trim().trim_matches('"');
+                if !tok.is_empty() {
+                    return Some(tok);
+                }
             }
         }
     }

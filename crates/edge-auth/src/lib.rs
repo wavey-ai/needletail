@@ -8,8 +8,9 @@ pub mod sync;
 pub mod ticket;
 
 pub use gate::{
-    extract_ticket_from_http, AuthMetricsSnapshot, AuthorizedSession, EdgeAuthGate,
-    DEFAULT_CLOCK_SKEW_SEC, DEFAULT_MAX_CACHED_SESSIONS,
+    extract_ticket_from_http, extract_ticket_from_http_or_cookie, AuthMetricsSnapshot,
+    AuthorizedSession, EdgeAuthGate, DEFAULT_CLOCK_SKEW_SEC, DEFAULT_MAX_CACHED_SESSIONS,
+    DEFAULT_PRUNE_INTERVAL_SEC,
 };
 pub use meter::{TenantMeter, TenantUsageDelta};
 pub use snapshot::{
@@ -189,6 +190,94 @@ mod tests {
             Some("tok456")
         );
         assert_eq!(extract_ticket_from_http(None, Some("sid=1")), None);
+        // Cookie ntl1=<ticket> support with Bearer precedence and query fallback.
+        assert_eq!(
+            extract_ticket_from_http_or_cookie(
+                None,
+                Some("session=abc; ntl1=cookie_tok_123; theme=dark"),
+                Some("t=query_tok")
+            ),
+            Some("cookie_tok_123")
+        );
+        assert_eq!(
+            extract_ticket_from_http_or_cookie(
+                Some("Bearer bearer_tok"),
+                Some("ntl1=cookie_tok_123"),
+                Some("t=query_tok")
+            ),
+            Some("bearer_tok")
+        );
+        assert_eq!(
+            extract_ticket_from_http_or_cookie(None, Some("other=1; ntl1="), Some("t=query_tok")),
+            Some("query_tok")
+        );
+    }
+
+    #[test]
+    fn tenant_meter_sharded_concurrent_record_request_and_bytes_is_exact() {
+        use std::sync::Arc;
+        let meter = Arc::new(TenantMeter::new());
+        let threads = 8usize;
+        let iters = 10_000u64;
+        let bytes_per_req = 4_096u64;
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let meter = Arc::clone(&meter);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..iters {
+                    meter.record_request_and_bytes(42, 3001, bytes_per_req);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let snap = meter.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].requests, threads as u64 * iters);
+        assert_eq!(snap[0].bytes_out, threads as u64 * iters * bytes_per_req);
+
+        let deltas = meter.drain_deltas();
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].requests, threads as u64 * iters);
+        assert_eq!(deltas[0].bytes_out, threads as u64 * iters * bytes_per_req);
+        assert!(meter.drain_deltas().is_empty());
+    }
+
+    #[test]
+    fn rate_limited_prune_avoids_per_request_stop_the_world_sweeps() {
+        let snap = AuthControlSnapshot::with_single_key(1, TEST_KEY);
+        let gate = EdgeAuthGate::with_limits(snap, 64, 0);
+        let tenant_id = tenant_id_from_str("prj_sat");
+        for sid in 1..=64u64 {
+            let claims = EdgeTicketClaims {
+                version: TICKET_VERSION,
+                perms: PERM_LISTEN,
+                kid: 1,
+                flags: 0,
+                tenant_id,
+                stream_id: 3001,
+                session_id: sid,
+                exp_sec: 1_000,
+                grant_epoch: 1,
+            };
+            let raw = sign_ticket(&claims, &TEST_KEY);
+            gate.authorize_raw(&raw, PERM_LISTEN, 3001, 900).unwrap();
+        }
+        assert_eq!(gate.metrics_snapshot().cached_sessions, 64);
+        // Trigger one prune at t = 950 (nothing expired yet -> sets last_prune_sec = 950).
+        assert_eq!(gate.prune_expired_if_due(950, DEFAULT_PRUNE_INTERVAL_SEC), 0);
+        // Even if now advances within the interval, rate-limited prune skips scanning.
+        assert_eq!(
+            gate.prune_expired_if_due(955, DEFAULT_PRUNE_INTERVAL_SEC),
+            0
+        );
+        // Once the interval elapses after expiry (t = 1_005), expired sessions are swept.
+        assert_eq!(
+            gate.prune_expired_if_due(1_005, DEFAULT_PRUNE_INTERVAL_SEC),
+            64
+        );
+        assert_eq!(gate.metrics_snapshot().cached_sessions, 0);
     }
 
     #[test]
