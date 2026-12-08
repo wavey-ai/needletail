@@ -4,24 +4,30 @@ mod cloud_views;
 #[cfg(target_arch = "wasm32")]
 mod app {
     use crate::cloud_views::{
-        create_cloud_session, refresh_cloud_session, AccountPage, DeployPage, KeysPage,
+        create_cloud_session, refresh_cloud_session, AccountPage, CloudNodeTelemetryPanel,
+        CloudOverviewOpsPanel, CloudSession, CustomerAppShell, DeployPage, KeysPage,
+        WorldMapViewport,
     };
     use gloo_net::http::Request;
     use gloo_timers::callback::{Interval, Timeout};
     use leptos::{mount::mount_to_body, prelude::*};
     use needletail_mission_control::{
-        bounded_contrib_streams, bounded_edge_streams, bounded_edges, bounded_ingest_sessions,
-        bounded_nodes, bounded_relay_nodes, build_observer_feeds,
-        cloud::{cloud_ui_url_for_slug, is_status_page_mode},
-        contributor_latency, effective_delivery, monotonic_rate_per_second, operational_activity,
-        operational_alerts, state_tone, ContribStatus, DeliverySnapshot, DurationHistogram,
-        EdgeNode, EdgeService, EventSource, IngestSession, ListenerStatus, MeshStatus,
-        ObserverFeedDescriptor, ObserverFeedMetrics, ObserverInfo, ObserverPlayerSnapshot,
+        bounded_contrib_streams, bounded_edges, bounded_ingest_sessions, bounded_map_nodes,
+        bounded_relay_nodes, build_observer_feeds_with_mesh,
+        cloud::{cloud_ui_url_for_slug, detect_app_surface, AppSurface},
+        contributor_latency, effective_delivery, measured_underlay_links, mesh_edge_egress_bps,
+        mesh_unique_stream_bytes_received, mesh_unique_stream_input_bps,
+        monotonic_rate_per_second, operational_activity, operational_alerts, state_tone,
+        summarize_mesh_streams, summarize_underlay_latency, ContribStatus, ContributorOrigin,
+        DeliverySnapshot, DurationHistogram, EdgeNode, EdgeService, EventSource, IngestSession,
+        ListenerStatus, MeshStatus, NetworkTopologyLink, ObserverFeedDescriptor,
+        ObserverFeedMetrics, ObserverInfo, ObserverPlayerSnapshot, ObserverSession,
         OperationalEvent, OperationsCollectorStatus, ProtocolRuntime, PublicationSnapshot,
         RelayNodeSession, RouteLane, OPERATIONS_SNAPSHOT_SCHEMA,
     };
     use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast, JsValue};
     use wasm_bindgen_futures::spawn_local;
+    use web_sys::RequestCredentials;
 
     #[wasm_bindgen]
     extern "C" {
@@ -74,7 +80,6 @@ mod app {
     enum Page {
         #[default]
         Overview,
-        Network,
         Streams,
         Ingest,
         Observer,
@@ -90,7 +95,7 @@ mod app {
     impl Page {
         fn from_hash(hash: &str) -> Self {
             match hash.trim_start_matches('#').trim_matches('/') {
-                "network" => Self::Network,
+                "network" | "overview" | "" => Self::Overview,
                 "streams" => Self::Streams,
                 "ingest" => Self::Ingest,
                 "observer" => Self::Observer,
@@ -108,7 +113,6 @@ mod app {
         fn slug(self) -> &'static str {
             match self {
                 Self::Overview => "overview",
-                Self::Network => "network",
                 Self::Streams => "streams",
                 Self::Ingest => "ingest",
                 Self::Observer => "observer",
@@ -125,7 +129,6 @@ mod app {
         fn title(self) -> &'static str {
             match self {
                 Self::Overview => "Overview",
-                Self::Network => "Network map",
                 Self::Streams => "Streams",
                 Self::Ingest => "Contributor ingest",
                 Self::Observer => "RIST / SRT Observer",
@@ -161,6 +164,8 @@ mod app {
         at_unix_ms: u64,
         delivery_bytes: u64,
         decoded_objects: u64,
+        stream_bytes: u64,
+        relay_forwarded_bytes: u64,
     }
 
     impl FeedState {
@@ -243,13 +248,31 @@ mod app {
 
     #[component]
     fn App() -> impl IntoView {
-        let read_only_status = web_sys::window()
+        let surface = web_sys::window()
             .map(|w| {
                 let host = w.location().hostname().unwrap_or_default();
+                let pathname = w.location().pathname().unwrap_or_default();
                 let search = w.location().search().unwrap_or_default();
-                is_status_page_mode(&host, &search)
+                detect_app_surface(&host, &pathname, &search)
             })
-            .unwrap_or(false);
+            .unwrap_or(AppSurface::Ops);
+
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let title = match surface {
+                AppSurface::CustomerApp => "Wavey — API Keys & Private Clouds",
+                AppSurface::Status => "Wavey Status — Live Mesh Uptime",
+                AppSurface::Ops => "Wavey Operations — Needletail",
+            };
+            doc.set_title(title);
+        }
+
+        if surface == AppSurface::CustomerApp {
+            let cloud_session = create_cloud_session(surface);
+            refresh_cloud_session(cloud_session);
+            return view! { <CustomerAppShell session=cloud_session /> }.into_any();
+        }
+
+        let read_only_status = surface == AppSurface::Status;
         let initial_page = {
             let p = current_page();
             if read_only_status && matches!(p, Page::Deploy | Page::Keys | Page::Account) {
@@ -268,7 +291,7 @@ mod app {
         let (edge_counters, set_edge_counters) = signal(None::<EdgeCounters>);
         let (rates, set_rates) = signal(TrafficRates::default());
         let (rate_history, set_rate_history) = signal(Vec::<TrafficRates>::new());
-        let cloud_session = create_cloud_session();
+        let cloud_session = create_cloud_session(surface);
         if !read_only_status {
             refresh_cloud_session(cloud_session);
         }
@@ -306,18 +329,27 @@ mod app {
 
                             let mut next_rates = rates.get_untracked();
                             next_rates.at_unix_ms = sampled_at_unix_ms;
-                            let mut any_delta = false;
-                            if let Some(v) = previous_edge.and_then(|previous| {
+                            let mut any_sample = false;
+
+                            let delivery_delta = previous_edge.and_then(|previous| {
                                 monotonic_rate_per_second(
                                     previous.delivery_bytes,
                                     next_edge.delivery_bytes,
                                     sampled_at_unix_ms.saturating_sub(previous.at_unix_ms),
                                 )
                                 .map(|rate| rate * 8.0)
-                            }) {
+                            });
+                            let edge_egress_instant = mesh_edge_egress_bps(&snapshot);
+                            if let Some(v) = match (delivery_delta, edge_egress_instant) {
+                                (Some(delta), Some(inst)) if delta <= 0.0 && inst > 0.0 => Some(inst),
+                                (Some(delta), _) => Some(delta),
+                                (None, Some(inst)) => Some(inst),
+                                (None, None) => None,
+                            } {
                                 next_rates.delivery_bps = Some(v);
-                                any_delta = true;
+                                any_sample = true;
                             }
+
                             if let Some(v) = previous_edge.and_then(|previous| {
                                 monotonic_rate_per_second(
                                     previous.decoded_objects,
@@ -326,9 +358,10 @@ mod app {
                                 )
                             }) {
                                 next_rates.objects_per_second = Some(v);
-                                any_delta = true;
+                                any_sample = true;
                             }
-                            if let Some(v) = previous_contrib.zip(next_contrib).and_then(
+
+                            let contrib_input_delta = previous_contrib.zip(next_contrib).and_then(
                                 |(previous, current)| {
                                     monotonic_rate_per_second(
                                         previous.input_bytes,
@@ -337,11 +370,27 @@ mod app {
                                     )
                                     .map(|rate| rate * 8.0)
                                 },
-                            ) {
+                            );
+                            let mesh_stream_bps = mesh_unique_stream_input_bps(&snapshot);
+                            let stream_bytes_delta = previous_edge.and_then(|previous| {
+                                monotonic_rate_per_second(
+                                    previous.stream_bytes,
+                                    next_edge.stream_bytes,
+                                    sampled_at_unix_ms.saturating_sub(previous.at_unix_ms),
+                                )
+                                .map(|rate| rate * 8.0)
+                            });
+                            if let Some(v) = contrib_input_delta
+                                .filter(|v| *v > 0.0)
+                                .or(mesh_stream_bps)
+                                .or_else(|| stream_bytes_delta.filter(|v| *v > 0.0))
+                                .or(contrib_input_delta)
+                            {
                                 next_rates.input_bps = Some(v);
-                                any_delta = true;
+                                any_sample = true;
                             }
-                            if let Some(v) = previous_contrib.zip(next_contrib).and_then(
+
+                            let contrib_relay_delta = previous_contrib.zip(next_contrib).and_then(
                                 |(previous, current)| {
                                     monotonic_rate_per_second(
                                         previous.relay_bytes,
@@ -350,13 +399,34 @@ mod app {
                                     )
                                     .map(|rate| rate * 8.0)
                                 },
-                            ) {
+                            );
+                            let edge_relay_delta = previous_edge.and_then(|previous| {
+                                monotonic_rate_per_second(
+                                    previous.relay_forwarded_bytes,
+                                    next_edge.relay_forwarded_bytes,
+                                    sampled_at_unix_ms.saturating_sub(previous.at_unix_ms),
+                                )
+                                .map(|rate| rate * 8.0)
+                            });
+                            let link_throughput_instant = {
+                                let links = measured_underlay_links(&snapshot);
+                                summarize_underlay_latency(&snapshot, &links)
+                                    .total_throughput_bps
+                                    .filter(|&bps| bps > 0)
+                                    .map(|bps| bps as f64)
+                            };
+                            if let Some(v) = contrib_relay_delta
+                                .filter(|v| *v > 0.0)
+                                .or_else(|| edge_relay_delta.filter(|v| *v > 0.0))
+                                .or(link_throughput_instant)
+                                .or(contrib_relay_delta)
+                            {
                                 next_rates.relay_bps = Some(v);
-                                any_delta = true;
+                                any_sample = true;
                             }
 
                             set_rates.set(next_rates);
-                            if any_delta {
+                            if any_sample {
                                 set_rate_history
                                     .update(|history| record_rate_history(history, next_rates));
                             }
@@ -390,7 +460,14 @@ mod app {
         };
         let stream_count_badge = move || {
             edge.get()
-                .map(|status| status.aggregate.active_streams.to_string())
+                .map(|status| {
+                    let count = if status.aggregate.active_streams > 0 {
+                        status.aggregate.active_streams as usize
+                    } else {
+                        summarize_mesh_streams(&status).len()
+                    };
+                    count.to_string()
+                })
                 .unwrap_or_default()
         };
         let route_count_badge = move || {
@@ -418,15 +495,42 @@ mod app {
             }
         };
         let active_codec_pill = move || {
-            contrib.get().map(|status| {
-                let fmp4 = &status.runtime.fmp4;
-                codec_summary(
-                    &fmp4.video_codec,
-                    fmp4.video_width,
-                    fmp4.video_height,
-                    &fmp4.audio_codec,
-                )
-            })
+            contrib
+                .get()
+                .map(|status| {
+                    let fmp4 = &status.runtime.fmp4;
+                    codec_summary(
+                        &fmp4.video_codec,
+                        fmp4.video_width,
+                        fmp4.video_height,
+                        &fmp4.audio_codec,
+                    )
+                })
+                .or_else(|| {
+                    edge.get().and_then(|status| {
+                        let streams = summarize_mesh_streams(&status);
+                        if streams.is_empty() {
+                            return None;
+                        }
+                        let video_count = streams.iter().filter(|s| s.is_video).count();
+                        let total_bps: u64 =
+                            streams.iter().filter_map(|s| s.bitrate_bps).sum();
+                        if video_count > 0 && total_bps > 0 {
+                            Some(format!(
+                                "{video_count} video · {:.1} Mbps",
+                                total_bps as f64 / 1_000_000.0
+                            ))
+                        } else if total_bps > 0 {
+                            Some(format!(
+                                "{} streams · {:.1} Mbps",
+                                streams.len(),
+                                total_bps as f64 / 1_000_000.0
+                            ))
+                        } else {
+                            Some(format!("{} live streams", streams.len()))
+                        }
+                    })
+                })
         };
         let active_nodes_pill = move || {
             edge.get().map(|status| format!("{} nodes", status.nodes.len()))
@@ -453,8 +557,8 @@ mod app {
                     >
                         <img
                             class="brand-bird"
-                            src="/needletail-mark-128.png"
-                            srcset="/needletail-mark-128.png 1x, /needletail-mark-256.png 2x"
+                            src="/_mc/needletail-mark-128.png"
+                            srcset="/_mc/needletail-mark-128.png 1x, /_mc/needletail-mark-256.png 2x"
                             width="38"
                             height="38"
                             alt=""
@@ -467,8 +571,7 @@ mod app {
 
                     <nav class="primary-nav" aria-label="Operations views">
                         <span class="nav-section-label">"COMMAND"</span>
-                        <NavItem target=Page::Overview current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
-                        <NavItem target=Page::Network current=page set_current=set_page badge=node_count_badge badge_tone=|| "" />
+                        <NavItem target=Page::Overview current=page set_current=set_page badge=node_count_badge badge_tone=|| "" />
                         <span class="nav-section-label">"MEDIA"</span>
                         <NavItem target=Page::Streams current=page set_current=set_page badge=stream_count_badge badge_tone=|| "" />
                         <NavItem target=Page::Ingest current=page set_current=set_page badge=|| String::new() badge_tone=|| "" />
@@ -482,6 +585,17 @@ mod app {
                                     .and_then(|c| c.transcoder)
                                     .filter(|tc| tc.enabled && !tc.renditions.is_empty())
                                     .map(|tc| format!("{}v", tc.renditions.len()))
+                                    .or_else(|| {
+                                        let feeds = build_observer_feeds_with_mesh(
+                                            contrib.get().as_ref(),
+                                            edge.get().as_ref(),
+                                        );
+                                        let video_count = feeds
+                                            .iter()
+                                            .filter(|f| f.role != "audio")
+                                            .count();
+                                        (video_count > 0).then(|| format!("{video_count}v"))
+                                    })
                                     .unwrap_or_default()
                             }
                             badge_tone=|| ""
@@ -530,10 +644,16 @@ mod app {
                         {(!read_only_status).then(|| view! {
                             <a
                                 class="dashboard-switch-link"
-                                href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
-                                title="Switch to the Wavey Cloud React dashboard"
+                                href=move || {
+                                    let slug = match page.get() {
+                                        Page::Deploy | Page::Keys | Page::Account => page.get().slug(),
+                                        _ => "overview",
+                                    };
+                                    cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), slug)
+                                }
+                                title="Switch to the customer-facing Wavey App (signups, API keys, private clouds)"
                             >
-                                <span>"Wavey Cloud UI"</span>
+                                <span>"Wavey App"</span>
                                 <span class="mono">"↗"</span>
                             </a>
                         })}
@@ -567,10 +687,16 @@ mod app {
                             {(!read_only_status).then(|| view! {
                                 <a
                                     class="action-button"
-                                    href=move || cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), page.get().slug())
-                                    title="Switch to the Wavey Cloud React dashboard"
+                                    href=move || {
+                                    let slug = match page.get() {
+                                        Page::Deploy | Page::Keys | Page::Account => page.get().slug(),
+                                        _ => "overview",
+                                    };
+                                    cloud_ui_url_for_slug(&cloud_session.cloud_ui_base.get(), slug)
+                                }
+                                    title="Switch to the customer-facing Wavey App"
                                 >
-                                    "Wavey Cloud UI ↗"
+                                    "Wavey App ↗"
                                 </a>
                             })}
                             <button
@@ -586,22 +712,19 @@ mod app {
                     <main class="page-stage">
                         {move || match page.get() {
                             Page::Overview => view! {
-                                <OverviewPage contrib edge rates rate_history set_page />
-                            }.into_any(),
-                            Page::Network => view! {
-                                <NetworkPage edge rates />
+                                <OverviewPage contrib edge rates rate_history cloud_session read_only_status />
                             }.into_any(),
                             Page::Streams => view! {
                                 <StreamsPage contrib edge />
                             }.into_any(),
                             Page::Ingest => view! {
-                                <IngestPage contrib />
+                                <IngestPage contrib edge />
                             }.into_any(),
                             Page::Observer => view! {
                                 <ObserverPage contrib edge on_refresh=Callback::new(move |_| refresh()) />
                             }.into_any(),
                             Page::Nodes => view! {
-                                <NodesPage edge />
+                                <NodesPage edge cloud_session read_only_status />
                             }.into_any(),
                             Page::Routes => view! {
                                 <RoutesPage contrib edge />
@@ -613,7 +736,10 @@ mod app {
                                 <ActivityPage contrib edge />
                             }.into_any(),
                             Page::Deploy => view! {
-                                <DeployPage session=cloud_session />
+                                <div class="page-view">
+                                    <CloudOverviewOpsPanel session=cloud_session />
+                                    <DeployPage session=cloud_session />
+                                </div>
                             }.into_any(),
                             Page::Keys => view! {
                                 <KeysPage session=cloud_session />
@@ -625,14 +751,13 @@ mod app {
                     </main>
                 </div>
             </div>
-        }
+        }.into_any()
     }
 
     #[component]
     fn NavIcon(target: Page) -> impl IntoView {
         let d = match target {
             Page::Overview => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-            Page::Network => "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 0c3 3 3 17 0 20m0-20C9 5 9 19 12 22M2.5 12h19",
             Page::Streams => "M4 6a12 12 0 0 1 16 0M7 10a8 8 0 0 1 10 0M10 14a4 4 0 0 1 4 0M12 18h.01",
             Page::Ingest => "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
             Page::Observer => "M2 5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5zm8 15h4m-2-2v2M10 8.5l5 2.5-5 2.5v-5z",
@@ -691,11 +816,19 @@ mod app {
         edge: ReadSignal<Option<MeshStatus>>,
         rates: ReadSignal<TrafficRates>,
         rate_history: ReadSignal<Vec<TrafficRates>>,
-        set_page: WriteSignal<Page>,
+        cloud_session: CloudSession,
+        read_only_status: bool,
     ) -> impl IntoView {
         view! {
             <div class="page-view overview-page">
                 <CollectorStatusBar edge />
+                <section class="section-block">
+                    <SectionHeading kicker="DEPLOYMENT" title="Network map" detail="Live global dual-parent topology and per-hop link telemetry" />
+                    <NetworkMap edge rates />
+                </section>
+                {(!read_only_status).then(|| view! {
+                    <CloudOverviewOpsPanel session=cloud_session show_map=false />
+                })}
                 <section class="section-block">
                     <SectionHeading kicker="CURRENT STATUS" title="Delivery health & RaptorQ resilience" detail="Ingest, dual-parent fabric, deadline budget, and erasure recovery" />
                     <div class="hero-grid">
@@ -717,13 +850,11 @@ mod app {
                         <EdgeLane edge />
                     </div>
                 </section>
-                <div class="overview-lower-grid">
-                    <OverviewMiniMap edge set_page />
-                    <div class="page-view">
-                        <PublicationPanel contrib edge />
-                        <StreamSummary contrib edge />
-                    </div>
+                <div class="split-grid publication-split">
+                    <PublicationPanel contrib edge />
+                    <StreamSummary contrib edge />
                 </div>
+                <RelayFabricTable edge />
             </div>
         }
     }
@@ -770,90 +901,6 @@ mod app {
     }
 
     #[component]
-    fn OverviewMiniMap(
-        edge: ReadSignal<Option<MeshStatus>>,
-        set_page: WriteSignal<Page>,
-    ) -> impl IntoView {
-        view! {
-            <section class="data-panel">
-                <header class="panel-title">
-                    <h3>"Global topology snapshot"</h3>
-                    <a
-                        href="#network"
-                        style="color:var(--cyan);font:700 11px/1 var(--mono);text-decoration:none"
-                        on:click=move |_| set_page.set(Page::Network)
-                    >"Open full map →"</a>
-                </header>
-                <div class="world-map mini-map" aria-label="Global Needletail mesh topology preview">
-                    <div class="world-map-stage">
-                        <img src="/world-map.png" alt="" aria-hidden="true" />
-                        <div class="map-graticule" aria-hidden="true"></div>
-                        <svg class="network-links" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
-                            <For
-                                each=move || edge.get().map(|status| network_links(&status)).unwrap_or_default()
-                                key=|link| format!("mini:{}", link.key)
-                                children=move |link| {
-                                    view! {
-                                        <path
-                                            class=format!("network-link {} {}", link.tone, link_role_class(&link.role))
-                                            d=link.path.clone()
-                                        />
-                                    }
-                                }
-                            />
-                        </svg>
-                        <For
-                            each=move || edge.get().map(|status| map_clusters(&status)).unwrap_or_default()
-                            key=|cluster| format!("mini:{}", cluster.key)
-                            children=move |cluster| {
-                                let representative = cluster.nodes[0].clone();
-                                let location = node_location_label(&representative);
-                                let tone = edge.get().map(|status| cluster_health_tone(&status, &cluster)).unwrap_or("warn");
-                                let is_collector = edge.get().is_some_and(|status| {
-                                    verified_collector_node_id(&status.orchestration.collector, status.updated_unix_ms)
-                                        .is_some_and(|leader| cluster.nodes.iter().any(|node| node.node_id == leader))
-                                });
-                                view! {
-                                    <button
-                                        class=format!("map-node {tone} {}", if is_collector { "collector" } else { "" })
-                                        style=format!("left:{:.3}%;top:{:.3}%", cluster.left, cluster.top)
-                                        on:click=move |_| set_page.set(Page::Network)
-                                    >
-                                        <i></i><span>{location}</span>
-                                    </button>
-                                }
-                            }
-                        />
-                    </div>
-                </div>
-                <div class="map-legend">
-                    <span class="primary-line-dot"><i></i>"Primary source"</span>
-                    <span class="repair-line-dot"><i></i>"Warm secondary repair"</span>
-                    <span class="selected"><i></i>"Elected collector"</span>
-                    <span class="healthy"><i></i>"Healthy node"</span>
-                </div>
-            </section>
-        }
-    }
-
-    #[component]
-    fn NetworkPage(
-        edge: ReadSignal<Option<MeshStatus>>,
-        rates: ReadSignal<TrafficRates>,
-    ) -> impl IntoView {
-        view! {
-            <div class="page-view">
-                <CollectorStatusBar edge />
-                <section class="section-block">
-                    <SectionHeading kicker="DEPLOYMENT" title="Network map" detail="Live global dual-parent topology and per-hop link telemetry" />
-                    <NetworkMap edge rates />
-                </section>
-                <RelayFabricTable edge />
-            </div>
-        }
-    }
-
-    #[component]
     fn StreamsPage(
         contrib: ReadSignal<Option<ContribStatus>>,
         edge: ReadSignal<Option<MeshStatus>>,
@@ -864,17 +911,82 @@ mod app {
                     <PublicationPanel contrib edge />
                     <StreamSummary contrib edge />
                 </div>
-                <ContributorStreams contrib />
+                <ContributorStreams contrib edge />
                 <EdgeStreams edge />
             </div>
         }
     }
 
     #[component]
-    fn IngestPage(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
+    fn IngestPage(
+        contrib: ReadSignal<Option<ContribStatus>>,
+        edge: ReadSignal<Option<MeshStatus>>,
+    ) -> impl IntoView {
         view! {
             <div class="page-view">
-                <ContributorSummary contrib />
+                <section class="data-panel table-panel">
+                    <PanelTitle
+                        title="Contributor origins"
+                        detail="Active audio & hardware VPU contributor origins feeding the global mesh"
+                    />
+                    <div class="table-shell">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>"Origin node"</th>
+                                    <th>"Location"</th>
+                                    <th>"Region"</th>
+                                    <th>"Type"</th>
+                                    <th>"Coordinates"</th>
+                                    <th>"State"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <For
+                                    each=move || {
+                                        edge.get()
+                                            .map(|status| effective_contributor_origins(&status))
+                                            .unwrap_or_default()
+                                    }
+                                    key=|origin| origin.node_id.clone()
+                                    children=move |origin| {
+                                        let coords = match (origin.latitude, origin.longitude) {
+                                            (Some(lat), Some(lon)) => format!("{lat:.2}, {lon:.2}"),
+                                            _ => "—".to_owned(),
+                                        };
+                                        let loc = if origin.label.is_empty() {
+                                            origin.site.clone()
+                                        } else {
+                                            origin.label.clone()
+                                        };
+                                        let kind_label = match origin.kind.as_str() {
+                                            "vpu-transcoder" => "NETINT Quadra VPU".to_owned(),
+                                            "audio-master" => "Audio master".to_owned(),
+                                            other if !other.is_empty() => other.to_owned(),
+                                            _ => "Contributor".to_owned(),
+                                        };
+                                        view! {
+                                            <tr>
+                                                <td class="mono">{origin.node_id}</td>
+                                                <td>{loc}</td>
+                                                <td class="mono">{origin.region}</td>
+                                                <td>{kind_label}</td>
+                                                <td class="mono">{coords}</td>
+                                                <td><span class="state-chip healthy">"Active"</span></td>
+                                            </tr>
+                                        }
+                                    }
+                                />
+                            </tbody>
+                        </table>
+                    </div>
+                    {move || {
+                        edge.get()
+                            .is_none_or(|status| effective_contributor_origins(&status).is_empty())
+                            .then(|| view! { <p class="awaiting">"Waiting for contributor origin inventory."</p> })
+                    }}
+                </section>
+                <ContributorSummary contrib edge />
                 <ListenerTable contrib />
                 <IngestSessionTable contrib />
             </div>
@@ -882,10 +994,18 @@ mod app {
     }
 
     #[component]
-    fn NodesPage(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
+    fn NodesPage(
+        edge: ReadSignal<Option<MeshStatus>>,
+        cloud_session: CloudSession,
+        read_only_status: bool,
+    ) -> impl IntoView {
         view! {
             <div class="page-view">
                 <CollectorStatusBar edge />
+                {(!read_only_status).then(|| view! {
+                    <CloudOverviewOpsPanel session=cloud_session />
+                    <CloudNodeTelemetryPanel session=cloud_session />
+                })}
                 <FleetSummary edge />
                 <NodeTable edge />
                 <EdgeServiceTable edge />
@@ -917,6 +1037,7 @@ mod app {
         view! {
             <div class="page-view">
                 <ThroughputPanel rates rate_history />
+                <UnderlayLinkLatencyPanel edge />
                 <RaptorSummary contrib edge />
                 <LatencyPanel contrib edge />
                 <TelemetryTransportPanel edge />
@@ -1141,16 +1262,20 @@ mod app {
     ) -> impl IntoView {
         let (selected_node, set_selected_node) = signal(None::<String>);
         let (lane_filter, set_lane_filter) = signal("all");
-        let (map_zoom, set_map_zoom) = signal(1.0_f64);
-        let (map_pan_x, set_map_pan_x) = signal(0.0_f64);
-        let (map_pan_y, set_map_pan_y) = signal(0.0_f64);
-        let (drag_start, set_drag_start) = signal(None::<(f64, f64, f64, f64)>);
+        let (origin_filter, set_origin_filter) = signal("all".to_owned());
+
+        let origins = move || {
+            edge.get()
+                .map(|status| effective_contributor_origins(&status))
+                .unwrap_or_default()
+        };
 
         let filtered_links = move || {
             let filter = lane_filter.get();
+            let orig = origin_filter.get();
             edge.get()
                 .map(|status| {
-                    network_links(&status)
+                    network_links_for_origin(&status, &orig)
                         .into_iter()
                         .filter(|link| match filter {
                             "primary" => link_role_class(&link.role) == "primary",
@@ -1192,6 +1317,7 @@ mod app {
                         >"Warm repair"</button>
                     </div>
                     <div class="map-legend" aria-label="Map status legend">
+                        <span class="origin-dot"><i></i>"Contributor origin"</span>
                         <span class="primary-line-dot"><i></i>"Primary"</span>
                         <span class="repair-line-dot"><i></i>"Warm repair"</span>
                         <span class="selected"><i></i>"Collector"</span>
@@ -1200,53 +1326,44 @@ mod app {
                         <span class="error"><i></i>"Unavailable"</span>
                     </div>
                 </div>
-                <div class="network-map-layout">
-                    <div
-                        class=move || if drag_start.get().is_some() { "world-map dragging" } else { "world-map" }
-                        tabindex="0"
-                        aria-label="Interactive Needletail mesh topology. Drag to pan, use a wheel or trackpad gesture to zoom, and select a node for status."
-                        on:pointerdown=move |event| {
-                            event.prevent_default();
-                            set_drag_start.set(Some((
-                                event.client_x() as f64,
-                                event.client_y() as f64,
-                                map_pan_x.get(),
-                                map_pan_y.get(),
-                            )));
-                        }
-                        on:pointermove=move |event| {
-                            if let Some((start_x, start_y, origin_x, origin_y)) = drag_start.get() {
-                                set_map_pan_x.set(origin_x + event.client_x() as f64 - start_x);
-                                set_map_pan_y.set(origin_y + event.client_y() as f64 - start_y);
-                            }
-                        }
-                        on:pointerup=move |_| set_drag_start.set(None)
-                        on:pointercancel=move |_| set_drag_start.set(None)
-                        on:pointerleave=move |_| set_drag_start.set(None)
-                        on:wheel=move |event| {
-                            event.prevent_default();
-                            let factor = (-event.delta_y() * 0.0015).exp();
-                            set_map_zoom.update(|value| *value = (*value * factor).clamp(1.0, 3.0));
-                        }
-                        on:dblclick=move |event| {
-                            event.prevent_default();
-                            set_map_zoom.update(|value| *value = (*value + 0.5).min(3.0));
-                        }
-                    >
-                        <div class="map-zoom-controls" aria-label="Topology zoom">
-                            <span>"VIEW"</span>
-                            <button class:active=move || (map_zoom.get() - 1.0).abs() < 0.01 on:click=move |event| { event.stop_propagation(); set_map_zoom.set(1.0); }>"100%"</button>
-                            <button class:active=move || (map_zoom.get() - 1.5).abs() < 0.01 on:click=move |event| { event.stop_propagation(); set_map_zoom.set(1.5); }>"150%"</button>
-                            <button class:active=move || (map_zoom.get() - 2.0).abs() < 0.01 on:click=move |event| { event.stop_propagation(); set_map_zoom.set(2.0); }>"200%"</button>
-                            <button class="map-reset" on:click=move |event| { event.stop_propagation(); set_map_zoom.set(1.0); set_map_pan_x.set(0.0); set_map_pan_y.set(0.0); }>"RESET"</button>
-                            <small>{move || format!("{:.0}% · DRAG TO PAN · WHEEL TO ZOOM", map_zoom.get() * 100.0)}</small>
+                {move || {
+                    let list = origins();
+                    if list.is_empty() {
+                        return view! { <></> }.into_any();
+                    }
+                    let count = list.len();
+                    view! {
+                        <div class="origin-filter-bar" role="group" aria-label="Select contributor origin">
+                            <span class="origin-filter-label">"CONTRIBUTOR ORIGINS"</span>
+                            <div class="filter-pills">
+                                <button
+                                    type="button"
+                                    class=move || if origin_filter.get() == "all" { "filter-pill active" } else { "filter-pill" }
+                                    on:click=move |_| set_origin_filter.set("all".to_owned())
+                                >{format!("All origins ({count})")}</button>
+                                {list.into_iter().map(|origin| {
+                                    let reg = origin.region.clone();
+                                    let reg_click = reg.clone();
+                                    let reg_check = reg.clone();
+                                    let label = if origin.label.is_empty() { reg.clone() } else { format!("{} ({})", origin.label, reg) };
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=move || if origin_filter.get() == reg_check { "filter-pill active" } else { "filter-pill" }
+                                            on:click=move |_| set_origin_filter.set(reg_click.clone())
+                                        >{label}</button>
+                                    }
+                                }).collect_view()}
+                            </div>
                         </div>
-                        <div
-                            class="world-map-stage"
-                            style=move || format!("transform: translate3d({:.1}px, {:.1}px, 0) scale({:.3});", map_pan_x.get(), map_pan_y.get(), map_zoom.get())
-                        >
-                        <img src="/world-map.png" alt="" aria-hidden="true" />
-                        <div class="map-graticule" aria-hidden="true"></div>
+                    }.into_any()
+                }}
+                <div class="network-map-layout">
+                    <WorldMapViewport
+                        label="VIEW"
+                        aria_label="Interactive Needletail mesh topology. Drag to pan, use a wheel or trackpad gesture to zoom, and select a node for status."
+                        interactive=true
+                    >
                         <svg class="network-links" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
                             <For
                                 each=filtered_links
@@ -1269,6 +1386,8 @@ mod app {
                             key=|cluster| cluster.key.clone()
                             children=move |cluster| {
                                 let representative = cluster.nodes[0].clone();
+                                let cluster_region = representative.region.clone();
+                                let cluster_region_check = cluster_region.clone();
                                 let selected_id = representative.node_id.clone();
                                 let selected_id_check = selected_id.clone();
                                 let node_names = cluster.nodes.iter().map(|node| node.node_id.as_str()).collect::<Vec<_>>().join(", ");
@@ -1289,13 +1408,26 @@ mod app {
                                         cluster.nodes.iter().any(|node| node.node_id == leader)
                                     })
                                 });
+                                let is_any_origin = move || {
+                                    edge.get().is_some_and(|status| {
+                                        effective_contributor_origins(&status)
+                                            .iter()
+                                            .any(|o| o.region == cluster_region)
+                                    })
+                                };
+                                let is_active_origin = move || {
+                                    let sel = origin_filter.get();
+                                    is_any_origin() && (sel == "all" || sel == cluster_region_check)
+                                };
+                                let is_active_origin_label = is_active_origin.clone();
                                 view! {
                                     <button
                                         class=move || {
                                             let is_sel = selected_node.get().as_deref() == Some(selected_id_check.as_str());
                                             format!(
-                                                "map-node {tone} {} {}",
+                                                "map-node {tone} {} {} {}",
                                                 if is_collector { "collector" } else { "" },
+                                                if is_active_origin() { "origin" } else { "" },
                                                 if is_sel { "selected" } else { "" }
                                             )
                                         }
@@ -1303,7 +1435,14 @@ mod app {
                                         title=format!("{} · {} · {}", location, region, node_names)
                                         on:click=move |_| set_selected_node.set(Some(selected_id.clone()))
                                     >
-                                        <i></i><span>{if is_collector { format!("{label} ★") } else { label }}</span>
+                                        <i></i><span>{move || {
+                                            match (is_active_origin_label(), is_collector) {
+                                                (true, true) => format!("{label} ◆★"),
+                                                (true, false) => format!("{label} ◆"),
+                                                (false, true) => format!("{label} ★"),
+                                                (false, false) => label.clone(),
+                                            }
+                                        }}</span>
                                     </button>
                                 }
                             }
@@ -1311,11 +1450,10 @@ mod app {
                         <div class="map-empty" class:hidden=move || edge.get().is_some_and(|status| !map_clusters(&status).is_empty())>
                             "Waiting for node coordinates"
                         </div>
-                        <div class="map-topology-notice" class:hidden=move || !edge.get().is_some_and(|status| network_links(&status).is_empty())>
+                        <div class="map-topology-notice" class:hidden=move || !edge.get().is_some_and(|status| network_links_for_origin(&status, &origin_filter.get()).is_empty())>
                             "Topology links unavailable"
                         </div>
-                        </div>
-                    </div>
+                    </WorldMapViewport>
                     <MapNodeDetail edge selected=selected_node />
                 </div>
                 <NetworkLinkTable edge lane_filter />
@@ -1512,7 +1650,7 @@ mod app {
         let state = move || {
             let contrib = contrib.get();
             let edge = edge.get();
-            if contrib.is_none() || edge.is_none() {
+            if edge.is_none() {
                 "Telemetry unavailable".to_owned()
             } else {
                 let alerts = actionable_alert_count(contrib.as_ref(), edge.as_ref());
@@ -1525,7 +1663,7 @@ mod app {
         let tone = move || {
             let contrib = contrib.get();
             let edge = edge.get();
-            if contrib.is_none() || edge.is_none() {
+            if edge.is_none() {
                 "warn"
             } else if actionable_alert_count(contrib.as_ref(), edge.as_ref()) == 0 {
                 "healthy"
@@ -1540,7 +1678,22 @@ mod app {
                 <div class="detail-list">
                     <div class="detail-row">
                         <span>"Contributor state"</span>
-                        <b>{move || contrib.get().map(|s| nonempty_owned(s.health.state, "waiting")).unwrap_or_else(|| "connecting".to_owned())}</b>
+                        <b>{move || {
+                            contrib
+                                .get()
+                                .map(|s| nonempty_owned(s.health.state, "waiting"))
+                                .unwrap_or_else(|| {
+                                    edge.get()
+                                        .filter(|m| !summarize_mesh_streams(m).is_empty())
+                                        .map(|m| {
+                                            format!(
+                                                "active ({} live streams)",
+                                                summarize_mesh_streams(&m).len()
+                                            )
+                                        })
+                                        .unwrap_or_else(|| "awaiting /api/status".to_owned())
+                                })
+                        }}</b>
                     </div>
                     <div class="detail-row">
                         <span>"Relay ingress errors"</span>
@@ -1761,6 +1914,54 @@ mod app {
         }
     }
 
+    fn effective_edge_publication(status: &MeshStatus) -> PublicationSnapshot {
+        let mut pub_snap = status.publication.clone();
+        if pub_snap.canonical_epoch.is_none() {
+            pub_snap.canonical_epoch = status
+                .streams
+                .iter()
+                .filter_map(|s| s.canonical_epoch)
+                .max();
+        }
+        if pub_snap.canonical_epoch_activation_delay_us.is_none() {
+            pub_snap.canonical_epoch_activation_delay_us = status
+                .streams
+                .iter()
+                .filter_map(|s| s.canonical_epoch_activation_delay_us)
+                .max();
+        }
+        if pub_snap.contiguous_object.is_none() {
+            pub_snap.contiguous_object = status
+                .streams
+                .iter()
+                .filter(|s| s.is_fresh_for_observer())
+                .filter_map(|s| s.contiguous_object)
+                .max();
+        }
+        if pub_snap.head_object.is_none() {
+            pub_snap.head_object = status
+                .streams
+                .iter()
+                .filter(|s| s.is_fresh_for_observer())
+                .filter_map(|s| s.head_object.or(s.latest_local_part))
+                .max();
+        }
+        if pub_snap.gap_count.is_none() {
+            let mut saw = false;
+            let mut gaps = 0_u64;
+            for s in status.streams.iter().filter(|s| s.is_fresh_for_observer()) {
+                if let Some(g) = s.gap_count {
+                    saw = true;
+                    gaps = gaps.saturating_add(g);
+                }
+            }
+            if saw {
+                pub_snap.gap_count = Some(gaps);
+            }
+        }
+        pub_snap
+    }
+
     #[component]
     fn PublicationPanel(
         contrib: ReadSignal<Option<ContribStatus>>,
@@ -1771,7 +1972,7 @@ mod app {
                 <SectionHeading kicker="PUBLICATION" title="Contiguous object progress" detail="Contributor and edge commit watermarks." />
                 <div class="watermark-grid">
                     <Watermark title="Contributor" publication=move || contrib.get().map(|status| status.publication).unwrap_or_default() />
-                    <Watermark title="Playback edge" publication=move || edge.get().map(|status| status.publication).unwrap_or_default() />
+                    <Watermark title="Playback edge" publication=move || edge.get().map(|status| effective_edge_publication(&status)).unwrap_or_default() />
                 </div>
             </section>
         }
@@ -1804,27 +2005,97 @@ mod app {
             <section class="data-panel compact-summary">
                 <SectionHeading kicker="LIVE STATE" title="Publication health" detail="Bounded service-side stream inventory." />
                 <div class="summary-metrics four">
-                    <SmallMetric label="Contributor streams" value=move || contrib.get().map(|s| s.runtime.streams.len().to_string()).unwrap_or_else(|| "—".to_owned()) />
-                    <SmallMetric label="Active delivery streams" value=move || edge.get().map(|s| s.aggregate.active_streams.to_string()).unwrap_or_else(|| "—".to_owned()) />
-                    <SmallMetric label="Latest fMP4" value=move || contrib.get().and_then(|status| status.publication.head_object).map(|v| v.to_string()).unwrap_or_else(|| "not reported".to_owned()) />
-                    <SmallMetric label="Known edge gaps" value=move || edge.get().and_then(|status| status.publication.gap_count).map(|v| v.to_string()).unwrap_or_else(|| "not reported".to_owned()) />
+                    <SmallMetric
+                        label="Contributor streams"
+                        value=move || {
+                            contrib
+                                .get()
+                                .map(|s| s.runtime.streams.len().to_string())
+                                .or_else(|| {
+                                    edge.get().map(|m| {
+                                        let unique = summarize_mesh_streams(&m).len();
+                                        if unique > 0 {
+                                            unique.to_string()
+                                        } else {
+                                            m.aggregate.contributor_streams.to_string()
+                                        }
+                                    })
+                                })
+                                .unwrap_or_else(|| "—".to_owned())
+                        }
+                    />
+                    <SmallMetric
+                        label="Active delivery streams"
+                        value=move || {
+                            edge.get()
+                                .map(|s| {
+                                    let active = if s.aggregate.active_streams > 0 {
+                                        s.aggregate.active_streams as usize
+                                    } else {
+                                        summarize_mesh_streams(&s).len()
+                                    };
+                                    active.to_string()
+                                })
+                                .unwrap_or_else(|| "—".to_owned())
+                        }
+                    />
+                    <SmallMetric
+                        label="Latest fMP4"
+                        value=move || {
+                            contrib
+                                .get()
+                                .and_then(|status| status.publication.head_object)
+                                .or_else(|| {
+                                    edge.get()
+                                        .and_then(|m| effective_edge_publication(&m).head_object)
+                                })
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "not reported".to_owned())
+                        }
+                    />
+                    <SmallMetric
+                        label="Known edge gaps"
+                        value=move || {
+                            edge.get()
+                                .and_then(|status| effective_edge_publication(&status).gap_count)
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "not reported".to_owned())
+                        }
+                    />
                 </div>
             </section>
         }
     }
 
     #[component]
-    fn ContributorStreams(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
+    fn ContributorStreams(
+        contrib: ReadSignal<Option<ContribStatus>>,
+        edge: ReadSignal<Option<MeshStatus>>,
+    ) -> impl IntoView {
+        let has_contrib_streams = move || {
+            contrib
+                .get()
+                .is_some_and(|status| !status.runtime.streams.is_empty())
+        };
+        let mesh_fallback_streams = move || {
+            if has_contrib_streams() {
+                Vec::new()
+            } else {
+                edge.get()
+                    .map(|status| summarize_mesh_streams(&status))
+                    .unwrap_or_default()
+            }
+        };
         view! {
             <section class="data-panel table-panel">
-                <PanelTitle title="Contributor publications" detail="Input → fMP4 → RelaySession" />
+                <PanelTitle title="Contributor publications" detail="Input → fMP4 → RelaySession (falls back to aggregated edge inventory)" />
                 <div class="table-shell">
                     <table>
-                        <thead><tr><th>"Stream"</th><th>"State"</th><th>"Input"</th><th>"fMP4"</th><th>"Codecs"</th><th>"Last output"</th><th>"Errors"</th></tr></thead>
+                        <thead><tr><th>"Stream"</th><th>"State"</th><th>"Input / Nodes"</th><th>"fMP4 / Head"</th><th>"Codecs / Bitrate"</th><th>"Last output"</th><th>"Errors / Gaps"</th></tr></thead>
                         <tbody>
                             <For
                                 each=move || contrib.get().map(|status| bounded_contrib_streams(&status)).unwrap_or_default()
-                                key=|stream| stream.stream_id_text.clone()
+                                key=|stream| format!("contrib:{}", stream.stream_id_text)
                                 let(stream)
                             >
                                 <tr>
@@ -1837,10 +2108,25 @@ mod app {
                                     <td>{stream.mesh_errors.saturating_add(stream.fmp4_publish_errors)}</td>
                                 </tr>
                             </For>
+                            <For
+                                each=mesh_fallback_streams
+                                key=|stream| format!("mesh:{}", stream.stream_id)
+                                let(stream)
+                            >
+                                <tr>
+                                    <td class="strong-cell">{stream.stream_id.clone()}</td>
+                                    <td><StatePill state="active".to_owned() /></td>
+                                    <td>{format!("{} nodes · {}", stream.nodes_carrying, format_bytes(stream.bytes_received))}</td>
+                                    <td>{format!("head {}", optional_u64(stream.head_object))}</td>
+                                    <td class="mono-cell">{format!("{} · {}", if stream.is_video { "video" } else { "audio" }, stream.bitrate_bps.map(format_bps).unwrap_or_else(|| "—".to_owned()))}</td>
+                                    <td>{stream.max_ingest_age_ms.map(format_age).unwrap_or_else(|| "live".to_owned())}</td>
+                                    <td>{stream.total_gaps.unwrap_or(0)}</td>
+                                </tr>
+                            </For>
                         </tbody>
                     </table>
                 </div>
-                {move || contrib.get().is_some_and(|status| status.runtime.streams.is_empty()).then(|| view! { <p class="awaiting">"Waiting for the first contributor stream."</p> })}
+                {move || (!has_contrib_streams() && mesh_fallback_streams().is_empty()).then(|| view! { <p class="awaiting">"Waiting for the first contributor or mesh stream."</p> })}
             </section>
         }
     }
@@ -1849,39 +2135,61 @@ mod app {
     fn EdgeStreams(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
         view! {
             <section class="data-panel table-panel">
-                <PanelTitle title="Playback-edge publications" detail="Canonical object identity, contiguous availability, gaps, and staleness" />
+                <PanelTitle title="Playback-edge publications" detail="Canonical object identity, bitrate, contiguous availability, gaps, and staleness" />
                 <div class="table-shell">
                     <table>
-                        <thead><tr><th>"Stream"</th><th>"Node"</th><th>"Listen"</th><th>"Source epoch"</th><th>"Epoch activation"</th><th>"Canonical head"</th><th>"Contiguous"</th><th>"Lag"</th><th>"Known gaps"</th><th>"Last ingest"</th><th>"State"</th></tr></thead>
+                        <thead><tr><th>"Stream"</th><th>"Node"</th><th>"Bitrate"</th><th>"Listen"</th><th>"Source epoch"</th><th>"Epoch activation"</th><th>"Canonical head"</th><th>"Contiguous"</th><th>"Lag"</th><th>"Known gaps"</th><th>"Last ingest"</th><th>"State"</th></tr></thead>
                         <tbody>
                             <For
-                                each=move || edge.get().map(|status| bounded_edge_streams(&status)).unwrap_or_default()
-                                key=|stream| format!("{}:{}", stream.node_id, stream.stream_id_text)
+                                each=move || {
+                                    edge.get()
+                                        .map(|status| {
+                                            status
+                                                .streams
+                                                .iter()
+                                                .filter(|s| s.stale() != Some(true))
+                                                .take(64)
+                                                .cloned()
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .unwrap_or_default()
+                                }
+                                key=|stream| format!("{}:{}", stream.node_id, stream.effective_stream_id())
                                 let(stream)
                             >
-                                <tr>
-                                    <td class="strong-cell">{nonempty_owned(stream.stream_id_text.clone(), "unnamed")}</td>
-                                    <td class="strong-cell link-node">
-                                        <span>{edge.get()
-                                            .and_then(|status| status.nodes.iter().find(|n| n.node_id == stream.node_id).map(node_location_label))
-                                            .unwrap_or_else(|| nonempty_owned(stream.node_id.clone(), "edge"))}</span>
-                                        <small>{stream.node_id.clone()}</small>
-                                    </td>
-                                    <td><EdgePlayerLinks edge node_id=stream.node_id.clone() stream_id=stream.stream_id_text.clone() /></td>
-                                    <td>{format_publication_value(stream.canonical_epoch)}</td>
-                                    <td class="mono-cell">{format_publication_duration(stream.canonical_epoch_activation_delay_us)}</td>
-                                    <td>{format_publication_value(stream.head_object)}</td>
-                                    <td>{format_publication_value(stream.contiguous_object)}</td>
-                                    <td>{stream.mesh_lag_parts.map(|lag| format!("{lag} parts")).unwrap_or_else(|| "pending".to_owned())}</td>
-                                    <td>{format_publication_value(stream.gap_count)}</td>
-                                    <td>{stream.last_ingest_age_ms.map(format_age).unwrap_or_else(|| "pending".to_owned())}</td>
-                                    <td><StatePill state=edge_stream_state(stream.stale(), stream.mesh_lag_parts) /></td>
-                                </tr>
+                                {
+                                    let sid = nonempty_owned(stream.effective_stream_id(), "unnamed");
+                                    let bps_label = stream
+                                        .effective_bitrate_bps()
+                                        .map(format_bps)
+                                        .unwrap_or_else(|| "—".to_owned());
+                                    view! {
+                                        <tr>
+                                            <td class="strong-cell">{sid.clone()}</td>
+                                            <td class="strong-cell link-node">
+                                                <span>{edge.get()
+                                                    .and_then(|status| status.nodes.iter().find(|n| n.node_id == stream.node_id).map(node_location_label))
+                                                    .unwrap_or_else(|| nonempty_owned(stream.node_id.clone(), "edge"))}</span>
+                                                <small>{stream.node_id.clone()}</small>
+                                            </td>
+                                            <td class="mono-cell">{bps_label}</td>
+                                            <td><EdgePlayerLinks edge node_id=stream.node_id.clone() stream_id=sid /></td>
+                                            <td>{format_publication_value(stream.canonical_epoch)}</td>
+                                            <td class="mono-cell">{format_publication_duration(stream.canonical_epoch_activation_delay_us)}</td>
+                                            <td>{format_publication_value(stream.head_object.or(stream.latest_local_part))}</td>
+                                            <td>{format_publication_value(stream.contiguous_object)}</td>
+                                            <td>{stream.mesh_lag_parts.map(|lag| format!("{lag} parts")).unwrap_or_else(|| "pending".to_owned())}</td>
+                                            <td>{format_publication_value(stream.gap_count)}</td>
+                                            <td>{stream.last_ingest_age_ms.map(format_age).unwrap_or_else(|| "pending".to_owned())}</td>
+                                            <td><StatePill state=edge_stream_state(stream.stale(), stream.mesh_lag_parts) /></td>
+                                        </tr>
+                                    }
+                                }
                             </For>
                         </tbody>
                     </table>
                 </div>
-                {move || edge.get().is_some_and(|status| status.streams.is_empty()).then(|| view! { <p class="awaiting">"Waiting for playback-edge stream telemetry."</p> })}
+                {move || edge.get().is_none_or(|status| status.streams.is_empty()).then(|| view! { <p class="awaiting">"Waiting for playback-edge stream telemetry."</p> })}
             </section>
         }
     }
@@ -1940,13 +2248,75 @@ mod app {
     }
 
     #[component]
-    fn ContributorSummary(contrib: ReadSignal<Option<ContribStatus>>) -> impl IntoView {
+    fn ContributorSummary(
+        contrib: ReadSignal<Option<ContribStatus>>,
+        edge: ReadSignal<Option<MeshStatus>>,
+    ) -> impl IntoView {
         view! {
             <div class="summary-grid">
-                <SummaryCard label="Ingest sessions" value=move || contrib.get().map(|s| s.runtime.ingest_sessions.active.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} started · {} ended", s.runtime.ingest_sessions.started, s.runtime.ingest_sessions.ended)).unwrap_or_else(|| "telemetry opening".to_owned()) />
-                <SummaryCard label="fMP4 output" value=move || contrib.get().map(|s| s.runtime.fmp4.parts.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} · {}", codec_summary(&s.runtime.fmp4.video_codec, s.runtime.fmp4.video_width, s.runtime.fmp4.video_height, &s.runtime.fmp4.audio_codec), format_bytes(s.runtime.fmp4.bytes))).unwrap_or_else(|| "codec telemetry pending".to_owned()) />
-                <SummaryCard label="MPEG-TS input" value=move || contrib.get().map(|s| s.runtime.mpeg_ts.slots.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} continuity errors · {} drops", s.runtime.mpeg_ts.continuity_errors, s.runtime.mpeg_ts.payload_drops)).unwrap_or_else(|| "telemetry opening".to_owned()) />
-                <SummaryCard label="Contributor LL-HLS" value=move || contrib.get().map(|s| s.runtime.hls.responses_total.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} errors · {} not found", s.runtime.hls.response_errors, s.runtime.hls.response_not_found)).unwrap_or_else(|| "telemetry opening".to_owned()) />
+                <SummaryCard
+                    label="Ingest sessions"
+                    value=move || {
+                        contrib
+                            .get()
+                            .map(|s| s.runtime.ingest_sessions.active.to_string())
+                            .or_else(|| {
+                                edge.get().map(|m| {
+                                    let origins = effective_contributor_origins(&m).len();
+                                    let streams = summarize_mesh_streams(&m).len();
+                                    if origins > 0 {
+                                        format!("{origins} origins")
+                                    } else {
+                                        format!("{streams} live")
+                                    }
+                                })
+                            })
+                            .unwrap_or_else(|| "—".to_owned())
+                    }
+                    detail=move || {
+                        contrib
+                            .get()
+                            .map(|s| format!("{} started · {} ended", s.runtime.ingest_sessions.started, s.runtime.ingest_sessions.ended))
+                            .or_else(|| {
+                                edge.get().map(|m| {
+                                    format!("{} active mesh streams", summarize_mesh_streams(&m).len())
+                                })
+                            })
+                            .unwrap_or_else(|| "telemetry opening".to_owned())
+                    }
+                />
+                <SummaryCard
+                    label="fMP4 output"
+                    value=move || {
+                        contrib
+                            .get()
+                            .map(|s| s.runtime.fmp4.parts.to_string())
+                            .or_else(|| {
+                                edge.get()
+                                    .and_then(|m| mesh_unique_stream_input_bps(&m))
+                                    .map(format_throughput_bps)
+                            })
+                            .unwrap_or_else(|| "—".to_owned())
+                    }
+                    detail=move || {
+                        contrib
+                            .get()
+                            .map(|s| format!("{} · {}", codec_summary(&s.runtime.fmp4.video_codec, s.runtime.fmp4.video_width, s.runtime.fmp4.video_height, &s.runtime.fmp4.audio_codec), format_bytes(s.runtime.fmp4.bytes)))
+                            .or_else(|| {
+                                edge.get().map(|m| {
+                                    let bytes = mesh_unique_stream_bytes_received(&m);
+                                    if bytes > 0 {
+                                        format!("{} received across edges", format_bytes(bytes))
+                                    } else {
+                                        "awaiting contributor /api/status".to_owned()
+                                    }
+                                })
+                            })
+                            .unwrap_or_else(|| "codec telemetry pending".to_owned())
+                    }
+                />
+                <SummaryCard label="MPEG-TS input" value=move || contrib.get().map(|s| s.runtime.mpeg_ts.slots.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} continuity errors · {} drops", s.runtime.mpeg_ts.continuity_errors, s.runtime.mpeg_ts.payload_drops)).unwrap_or_else(|| "awaiting contributor /api/status".to_owned()) />
+                <SummaryCard label="Contributor LL-HLS" value=move || contrib.get().map(|s| s.runtime.hls.responses_total.to_string()).unwrap_or_else(|| "—".to_owned()) detail=move || contrib.get().map(|s| format!("{} errors · {} not found", s.runtime.hls.response_errors, s.runtime.hls.response_not_found)).unwrap_or_else(|| "awaiting contributor /api/status".to_owned()) />
             </div>
         }
     }
@@ -1993,6 +2363,7 @@ mod app {
                         </tbody>
                     </table>
                 </div>
+                {move || contrib.get().is_none_or(|status| status.listeners.is_empty()).then(|| view! { <p class="awaiting">"Waiting for contributor listener telemetry (/api/status)."</p> })}
             </section>
         }
     }
@@ -2061,7 +2432,7 @@ mod app {
                         </tbody>
                     </table>
                 </div>
-                {move || contrib.get().is_some_and(|status| status.runtime.ingest_sessions.recent.is_empty()).then(|| view! { <p class="awaiting">"Waiting for the first protocol session."</p> })}
+                {move || contrib.get().is_none_or(|status| status.runtime.ingest_sessions.recent.is_empty()).then(|| view! { <p class="awaiting">"Waiting for contributor protocol session telemetry (/api/status)."</p> })}
             </section>
         }
     }
@@ -2107,7 +2478,7 @@ mod app {
                         &status.orchestration.collector,
                         status.updated_unix_ms,
                     );
-                    bounded_nodes(&status)
+                    bounded_map_nodes(&status)
                         .into_iter()
                         .map(|node| {
                             let is_collector = leader.as_ref().is_some_and(|id| id == &node.node_id);
@@ -2120,6 +2491,7 @@ mod app {
                                 "healthy" => *tone == "healthy",
                                 "attention" => *tone != "healthy",
                                 "collector" => *is_collector,
+                                "contributor" => node.role == "contributor" || node.node_id.starts_with("contrib"),
                                 _ => true,
                             };
                             let matches_query = needle.is_empty()
@@ -2151,6 +2523,10 @@ mod app {
                             class=move || if status_filter.get() == "attention" { "filter-pill active" } else { "filter-pill" }
                             on:click=move |_| set_status_filter.set("attention")
                         >"Attention"</button>
+                        <button
+                            class=move || if status_filter.get() == "contributor" { "filter-pill active" } else { "filter-pill" }
+                            on:click=move |_| set_status_filter.set("contributor")
+                        >"Contributors"</button>
                         <button
                             class=move || if status_filter.get() == "collector" { "filter-pill active" } else { "filter-pill" }
                             on:click=move |_| set_status_filter.set("collector")
@@ -2355,6 +2731,7 @@ mod app {
                         </tbody>
                     </table>
                 </div>
+                {move || route_rows(edge.get().as_ref()).is_empty().then(|| view! { <p class="awaiting">"No explicit controller route assignments reported — inspect live underlay links on Overview or Performance."</p> })}
             </section>
         }
     }
@@ -2496,6 +2873,273 @@ mod app {
         }
     }
 
+    fn aggregate_edge_relay_counts(status: &MeshStatus) -> (u64, u64, u64, u64, u64) {
+        let top = &status.relay_session;
+        let mut decoded = top.decoded_objects;
+        let mut source = top.source_datagrams;
+        let mut repair = top.repair_datagrams;
+        let mut fec_obj = top.fec_recovered_objects;
+        let mut fec_sym = top.fec_recovered_source_symbols;
+        if decoded == 0 && source == 0 && repair == 0 && !status.relay_nodes.is_empty() {
+            for rn in &status.relay_nodes {
+                decoded = decoded.saturating_add(rn.relay_session.decoded_objects);
+                source = source.saturating_add(rn.relay_session.source_datagrams);
+                repair = repair.saturating_add(rn.relay_session.repair_datagrams);
+                fec_obj = fec_obj.saturating_add(rn.relay_session.fec_recovered_objects);
+                fec_sym = fec_sym.saturating_add(rn.relay_session.fec_recovered_source_symbols);
+            }
+        }
+        (decoded, source, repair, fec_obj, fec_sym)
+    }
+
+    fn underlay_link_health(link: &NetworkTopologyLink) -> &'static str {
+        let base_tone = state_tone(&link.state);
+        if base_tone == "error" || link.loss_percent.is_some_and(|l| l >= 2.0) {
+            "error"
+        } else if base_tone == "warn"
+            || link.loss_percent.is_some_and(|l| l >= 0.5)
+            || link.jitter_ms.is_some_and(|j| j >= 15.0)
+        {
+            "degraded"
+        } else {
+            "healthy"
+        }
+    }
+
+    fn rtt_bar_tone(rtt_ms: f64) -> &'static str {
+        if rtt_ms < 40.0 {
+            "fast"
+        } else if rtt_ms < 120.0 {
+            "regional"
+        } else {
+            "longhaul"
+        }
+    }
+
+    #[component]
+    fn UnderlayLinkLatencyPanel(edge: ReadSignal<Option<MeshStatus>>) -> impl IntoView {
+        let links = Memo::new(move |_| {
+            edge.get()
+                .map(|status| measured_underlay_links(&status))
+                .unwrap_or_default()
+        });
+        let summary = Memo::new(move |_| {
+            let cur_links = links.get();
+            edge.get()
+                .map(|status| summarize_underlay_latency(&status, &cur_links))
+                .unwrap_or_default()
+        });
+        let stream_perf = Memo::new(move |_| {
+            edge.get()
+                .map(|status| summarize_mesh_streams(&status))
+                .unwrap_or_default()
+        });
+
+        view! {
+            <section class="section-block underlay-latency-section">
+                <SectionHeading
+                    kicker="MEASURED UNDERLAY"
+                    title="Global inter-region link latency"
+                    detail="Live measured RTT, jitter, packet loss, and throughput across active mesh links"
+                />
+                <div class="summary-grid">
+                    <SummaryCard
+                        label="Measured links"
+                        value=move || {
+                            let s = summary.get();
+                            if s.link_count > 0 {
+                                format!("{}", s.link_count)
+                            } else {
+                                "—".to_owned()
+                            }
+                        }
+                        detail=move || {
+                            let s = summary.get();
+                            if s.link_count > 0 {
+                                format!("{} regions · {} with RTT", s.region_count, s.measured_count)
+                            } else {
+                                "awaiting link observations".to_owned()
+                            }
+                        }
+                    />
+                    <SummaryCard
+                        label="Global RTT (p50 / max)"
+                        value=move || {
+                            let s = summary.get();
+                            match (s.rtt_p50_ms, s.rtt_max_ms) {
+                                (Some(p50), Some(max)) => format!("{p50:.1} / {max:.1} ms"),
+                                _ => "—".to_owned(),
+                            }
+                        }
+                        detail=move || {
+                            summary
+                                .get()
+                                .rtt_p95_ms
+                                .map(|p95| format!("p95 {p95:.1} ms across underlay"))
+                                .unwrap_or_else(|| "awaiting RTT probes".to_owned())
+                        }
+                    />
+                    <SummaryCard
+                        label="Jitter (p50 / max)"
+                        value=move || {
+                            let s = summary.get();
+                            match (s.jitter_p50_ms, s.jitter_max_ms) {
+                                (Some(p50), Some(max)) => format!("{p50:.2} / {max:.2} ms"),
+                                _ => "—".to_owned(),
+                            }
+                        }
+                        detail=move || "inter-region delay variation".to_owned()
+                    />
+                    <SummaryCard
+                        label="Max packet loss"
+                        value=move || {
+                            summary
+                                .get()
+                                .loss_max_percent
+                                .map(|l| format!("{l:.2}%"))
+                                .unwrap_or_else(|| "—".to_owned())
+                        }
+                        detail=move || {
+                            summary
+                                .get()
+                                .total_throughput_bps
+                                .map(|bps| format!("{} measured link throughput", format_bps(bps)))
+                                .unwrap_or_else(|| "underlay probe loss ceiling".to_owned())
+                        }
+                    />
+                </div>
+
+                <section class="data-panel table-panel">
+                    <header class="panel-title">
+                        <h3>"Global inter-region link latency (measured underlay)"</h3>
+                        <span>{move || {
+                            let s = summary.get();
+                            format!("{} links across {} regions · sorted by RTT ascending", s.link_count, s.region_count)
+                        }}</span>
+                    </header>
+                    <div class="table-shell">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>"From"</th>
+                                    <th>"To"</th>
+                                    <th>"Lane"</th>
+                                    <th>"RTT"</th>
+                                    <th>"Jitter"</th>
+                                    <th>"Loss"</th>
+                                    <th>"Throughput"</th>
+                                    <th>"Samples"</th>
+                                    <th>"Health"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <For
+                                    each=move || links.get()
+                                    key=|link| format!("{}:{}:{}", link.from_node_id, link.to_node_id, link.role)
+                                    let(link)
+                                >
+                                    {
+                                        let rtt_ms = link.effective_rtt_ms();
+                                        let max_rtt = summary.get().rtt_max_ms.unwrap_or(250.0).max(1.0);
+                                        let from_label = edge.get()
+                                            .and_then(|st| st.nodes.iter().find(|n| n.node_id == link.from_node_id).map(node_location_label))
+                                            .unwrap_or_else(|| link.from_node_id.clone());
+                                        let to_label = edge.get()
+                                            .and_then(|st| st.nodes.iter().find(|n| n.node_id == link.to_node_id).map(node_location_label))
+                                            .unwrap_or_else(|| link.to_node_id.clone());
+                                        let health = underlay_link_health(&link);
+                                        let role_text = nonempty_owned(link.role.clone(), "primary");
+                                        let role_cls = link_role_class(&role_text);
+                                        view! {
+                                            <tr>
+                                                <td class="strong-cell link-node">
+                                                    <span>{from_label}</span>
+                                                    <small>{link.from_node_id.clone()}</small>
+                                                </td>
+                                                <td class="strong-cell link-node">
+                                                    <span>{to_label}</span>
+                                                    <small>{link.to_node_id.clone()}</small>
+                                                </td>
+                                                <td><span class=format!("lane-tag {role_cls}")>{role_text}</span></td>
+                                                <td class="mono-cell rtt-cell">
+                                                    <span>{rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".to_owned())}</span>
+                                                    {rtt_ms.map(|v| {
+                                                        let pct = ((v / max_rtt) * 100.0).clamp(4.0, 100.0);
+                                                        let tone = rtt_bar_tone(v);
+                                                        view! {
+                                                            <div class="rtt-bar">
+                                                                <i class=tone style=format!("width:{pct:.1}%")></i>
+                                                            </div>
+                                                        }
+                                                    })}
+                                                </td>
+                                                <td class="mono-cell">{link.jitter_ms.map(|v| format!("{v:.2} ms")).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td class="mono-cell">{link.loss_percent.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td class="mono-cell">{link.throughput_bps.filter(|&v| v > 0).map(format_bps).unwrap_or_else(|| "—".to_owned())}</td>
+                                                <td class="mono-cell">{link.sample_count}</td>
+                                                <td><StatePill state=health.to_owned() /></td>
+                                            </tr>
+                                        }
+                                    }
+                                </For>
+                            </tbody>
+                        </table>
+                    </div>
+                    {move || links.get().is_empty().then(|| view! {
+                        <p class="awaiting">"Waiting for measured inter-region link observations from /api/mesh."</p>
+                    })}
+                </section>
+
+                <Show when=move || !stream_perf.get().is_empty()>
+                    <section class="data-panel table-panel">
+                        <PanelTitle
+                            title="Per-stream activation delay & throughput"
+                            detail="Canonical epoch activation delay and observed bitrate aggregated across carrying edges"
+                        />
+                        <div class="table-shell">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>"Stream"</th>
+                                        <th>"Type"</th>
+                                        <th>"Nodes"</th>
+                                        <th>"Observed bitrate"</th>
+                                        <th>"Part target"</th>
+                                        <th>"Epoch activation p50"</th>
+                                        <th>"Epoch activation max"</th>
+                                        <th>"Max ingest age"</th>
+                                        <th>"Lag / gaps"</th>
+                                        <th>"State"</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <For
+                                        each=move || stream_perf.get()
+                                        key=|s| s.stream_id.clone()
+                                        let(s)
+                                    >
+                                        <tr>
+                                            <td class="strong-cell">{s.stream_id.clone()}</td>
+                                            <td><span class=if s.is_video { "lane-tag primary" } else { "lane-tag warm" }>{if s.is_video { "video" } else { "audio" }}</span></td>
+                                            <td class="mono-cell">{s.nodes_carrying}</td>
+                                            <td class="mono-cell">{s.bitrate_bps.map(format_bps).unwrap_or_else(|| "—".to_owned())}</td>
+                                            <td class="mono-cell">{s.part_target_us.map(format_duration_us).unwrap_or_else(|| "—".to_owned())}</td>
+                                            <td class="mono-cell">{format_publication_duration(s.activation_delay_p50_us)}</td>
+                                            <td class="mono-cell">{format_publication_duration(s.activation_delay_max_us)}</td>
+                                            <td class="mono-cell">{s.max_ingest_age_ms.map(format_age).unwrap_or_else(|| "—".to_owned())}</td>
+                                            <td class="mono-cell">{format!("{} parts / {} gaps", s.max_lag_parts.unwrap_or(0), s.total_gaps.unwrap_or(0))}</td>
+                                            <td><StatePill state={if s.max_lag_parts.unwrap_or(0) > 2 || s.total_gaps.unwrap_or(0) > 0 { "lagging".to_owned() } else { "healthy".to_owned() }} /></td>
+                                        </tr>
+                                    </For>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </Show>
+            </section>
+        }
+    }
+
     #[component]
     fn RaptorSummary(
         contrib: ReadSignal<Option<ContribStatus>>,
@@ -2506,10 +3150,72 @@ mod app {
                 <section class="data-panel">
                     <PanelTitle title="RaptorQ erasure coding & emission" detail="Canonical symbol protection, lane outcomes, and stage p95" />
                     <div class="raptor-grid-compact">
-                        <Metric label="Objects emitted" value=move || contrib.get().map(|s| s.runtime.relay_session.objects_sent.to_string()).unwrap_or_else(|| "—".to_owned()) detail="canonical objects" />
-                        <Metric label="Source symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.source_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="primary lane" />
-                        <Metric label="Repair symbols" value=move || contrib.get().map(|s| s.runtime.relay_session.repair_datagrams.to_string()).unwrap_or_else(|| "—".to_owned()) detail="warm-secondary lane" />
-                        <Metric label="Repair overhead" value=move || contrib.get().and_then(|s| s.runtime.relay_session.repair_overhead_percent()).map(|value| format!("{value:.1}%")).unwrap_or_else(|| "—".to_owned()) detail="repair / all symbols" />
+                        <Metric
+                            label="Objects emitted"
+                            value=move || {
+                                contrib
+                                    .get()
+                                    .map(|s| s.runtime.relay_session.objects_sent.to_string())
+                                    .or_else(|| {
+                                        edge.get()
+                                            .map(|m| aggregate_edge_relay_counts(&m).0)
+                                            .filter(|&v| v > 0)
+                                            .map(|v| v.to_string())
+                                    })
+                                    .unwrap_or_else(|| "—".to_owned())
+                            }
+                            detail="canonical objects"
+                        />
+                        <Metric
+                            label="Source symbols"
+                            value=move || {
+                                contrib
+                                    .get()
+                                    .map(|s| s.runtime.relay_session.source_datagrams.to_string())
+                                    .or_else(|| {
+                                        edge.get()
+                                            .map(|m| aggregate_edge_relay_counts(&m).1)
+                                            .filter(|&v| v > 0)
+                                            .map(|v| v.to_string())
+                                    })
+                                    .unwrap_or_else(|| "—".to_owned())
+                            }
+                            detail="primary lane"
+                        />
+                        <Metric
+                            label="Repair symbols"
+                            value=move || {
+                                contrib
+                                    .get()
+                                    .map(|s| s.runtime.relay_session.repair_datagrams.to_string())
+                                    .or_else(|| {
+                                        edge.get()
+                                            .map(|m| aggregate_edge_relay_counts(&m).2)
+                                            .filter(|&v| v > 0)
+                                            .map(|v| v.to_string())
+                                    })
+                                    .unwrap_or_else(|| "—".to_owned())
+                            }
+                            detail="warm-secondary lane"
+                        />
+                        <Metric
+                            label="Repair overhead"
+                            value=move || {
+                                contrib
+                                    .get()
+                                    .and_then(|s| s.runtime.relay_session.repair_overhead_percent())
+                                    .or_else(|| {
+                                        edge.get().and_then(|m| {
+                                            let (_, src, rep, _, _) = aggregate_edge_relay_counts(&m);
+                                            let total = src.saturating_add(rep);
+                                            (total > 0).then(|| rep as f64 * 100.0 / total as f64)
+                                        })
+                                    })
+                                    .map(|value| format!("{value:.1}%"))
+                                    .unwrap_or_else(|| "—".to_owned())
+                            }
+                            detail="repair / all symbols"
+                        />
                         <Metric label="RaptorQ encode p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.encode.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="SIMD object protection" />
                         <Metric label="Contributor total p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.total.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="object → emitted symbols" />
                         <Metric label="Scheduler p95" value=move || contrib.get().and_then(|s| s.runtime.relay_session.stages.schedule.percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="source-first assignment" />
@@ -2521,14 +3227,14 @@ mod app {
                 <section class="data-panel">
                     <PanelTitle title="Edge recovery, failover & warm replay" detail="Reconstructed source deficits, promotion readiness, and integrity" />
                     <div class="raptor-grid-compact">
-                        <Metric label="Decoded objects" value=move || edge.get().map(|s| s.relay_session.decoded_objects.to_string()).unwrap_or_else(|| "—".to_owned()) detail="verified completions" />
-                        <Metric label="FEC-recovered" value=move || edge.get().map(|s| format!("{} obj / {} sym", s.relay_session.fec_recovered_objects, s.relay_session.fec_recovered_source_symbols)).unwrap_or_else(|| "—".to_owned()) detail="reconstructed deficits" />
+                        <Metric label="Decoded objects" value=move || edge.get().map(|s| aggregate_edge_relay_counts(&s).0.to_string()).unwrap_or_else(|| "—".to_owned()) detail="verified completions" />
+                        <Metric label="FEC-recovered" value=move || edge.get().map(|s| { let (_, _, _, obj, sym) = aggregate_edge_relay_counts(&s); format!("{obj} obj / {sym} sym") }).unwrap_or_else(|| "—".to_owned()) detail="reconstructed deficits" />
                         <Metric label="Publish → edge p95" value=move || edge.get().and_then(|s| s.relay_session.publication_to_available_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="verified cache availability" />
                         <Metric label="Relay processing p95" value=move || edge.get().and_then(|s| s.relay_session.processing_percentile_us(95)).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="per datagram receive path" />
                         <Metric label="Failover state" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| nonempty_owned(s.relay_session.failover_controller_state, "arming")).unwrap_or_else(|| "pending".to_owned()) detail="automatic warm promotion" />
                         <Metric label="Primary / warm age" value=move || edge.get().filter(|s| s.relay_session.failover_controller_enabled > 0).map(|s| format!("{} / {}", format_age_ms(s.relay_session.failover_primary_source_age_ms), format_age_ms(s.relay_session.failover_secondary_repair_age_ms))).unwrap_or_else(|| "pending".to_owned()) detail="detector readiness inputs" />
                         <Metric label="Warm source buffer" value=move || edge.get().map(|s| format!("{} dg / {}", s.relay_session.warm_source_buffered_datagrams, format_bytes(s.relay_session.warm_source_buffered_bytes))).unwrap_or_else(|| "—".to_owned()) detail="retained for promotion" />
-                        <Metric label="Epoch activation max" value=move || edge.get().and_then(|status| status.publication.canonical_epoch_activation_delay_us).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="incarnation → first object" />
+                        <Metric label="Epoch activation max" value=move || edge.get().and_then(|status| effective_edge_publication(&status).canonical_epoch_activation_delay_us).map(format_duration_us).unwrap_or_else(|| "pending".to_owned()) detail="incarnation → first object" />
                         <Metric label="Expired / rejected" value=move || edge.get().map(|s| format!("{} / {}", s.relay_session.expired_objects, s.relay_session.datagrams_rejected)).unwrap_or_else(|| "—".to_owned()) detail="bounded receive integrity" />
                     </div>
                     <div class="drop-strip">
@@ -2604,7 +3310,18 @@ mod app {
                     <div class="clock-strip">
                         <div class="clock-item">
                             <span>"Source epoch"</span>
-                            <strong>{move || contrib.get().and_then(|s| s.mesh.media_object_source_epoch).map(|epoch| epoch.to_string()).unwrap_or_else(|| "pending".to_owned())}</strong>
+                            <strong>{move || {
+                                contrib
+                                    .get()
+                                    .and_then(|s| s.mesh.media_object_source_epoch)
+                                    .or_else(|| {
+                                        edge.get().and_then(|m| {
+                                            effective_edge_publication(&m).canonical_epoch
+                                        })
+                                    })
+                                    .map(|epoch| epoch.to_string())
+                                    .unwrap_or_else(|| "pending".to_owned())
+                            }}</strong>
                         </div>
                         <div class="clock-item">
                             <span>"Media-object clock"</span>
@@ -3114,12 +3831,39 @@ mod app {
     }
 
     fn edge_counter_sample(status: &MeshStatus, at_unix_ms: u64) -> EdgeCounters {
+        let delivery_bytes = status.edge_services.iter().fold(0_u64, |total, service| {
+            total.saturating_add(service.bytes_served)
+        });
+        let (decoded_from_relay, _, _, _, _) = aggregate_edge_relay_counts(status);
+        let decoded_objects = if decoded_from_relay > 0 {
+            decoded_from_relay
+        } else {
+            summarize_mesh_streams(status)
+                .into_iter()
+                .filter_map(|s| s.head_object)
+                .fold(0_u64, |acc, v| acc.saturating_add(v))
+        };
+        let stream_bytes = mesh_unique_stream_bytes_received(status);
+        let relay_nodes_fwd = status.relay_nodes.iter().fold(0_u64, |total, node| {
+            total.saturating_add(node.relay_session.forwarded_bytes)
+        });
+        let relay_forwarded_bytes = if relay_nodes_fwd > 0 {
+            relay_nodes_fwd
+        } else if status.relay_session.forwarded_bytes > 0 {
+            status.relay_session.forwarded_bytes
+        } else {
+            status
+                .streams
+                .iter()
+                .filter(|s| s.is_fresh_for_observer())
+                .fold(0_u64, |total, s| total.saturating_add(s.bytes_received))
+        };
         EdgeCounters {
             at_unix_ms,
-            delivery_bytes: status.edge_services.iter().fold(0_u64, |total, service| {
-                total.saturating_add(service.bytes_served)
-            }),
-            decoded_objects: status.relay_session.decoded_objects,
+            delivery_bytes,
+            decoded_objects,
+            stream_bytes,
+            relay_forwarded_bytes,
         }
     }
 
@@ -3233,12 +3977,39 @@ mod app {
         ((us as f64 / scale_max_us as f64) * 100.0).clamp(3.0, 100.0)
     }
 
+    fn effective_contributor_origins(status: &MeshStatus) -> Vec<ContributorOrigin> {
+        if !status.contributor_origins.is_empty() {
+            return status.contributor_origins.clone();
+        }
+        let nodes = bounded_map_nodes(status);
+        let mut out = Vec::<ContributorOrigin>::new();
+        for link in &status.topology_links {
+            if link.from_node_id.starts_with("contrib") {
+                if let Some(target) = nodes.iter().find(|n| n.node_id == link.to_node_id) {
+                    if !target.region.is_empty() && !out.iter().any(|o| o.region == target.region) {
+                        out.push(ContributorOrigin {
+                            node_id: link.from_node_id.clone(),
+                            region: target.region.clone(),
+                            site: node_location_label(target),
+                            label: node_location_label(target),
+                            kind: "contributor".to_owned(),
+                            latitude: target.latitude,
+                            longitude: target.longitude,
+                            target_regions: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn network_links(status: &MeshStatus) -> Vec<NetworkLink> {
-        let nodes = bounded_nodes(status);
+        let nodes = bounded_map_nodes(status);
         status
             .topology_links
             .iter()
-            .take(64)
+            .take(256)
             .enumerate()
             .filter_map(|(index, link)| {
                 let from = nodes
@@ -3279,6 +4050,91 @@ mod app {
                 })
             })
             .collect()
+    }
+
+    fn network_links_for_origin(status: &MeshStatus, origin_filter: &str) -> Vec<NetworkLink> {
+        let mut links = network_links(status);
+        let nodes = bounded_map_nodes(status);
+        let origins = effective_contributor_origins(status);
+
+        // Regions that already have measured outbound inter-region links in topology_links.
+        let mut measured_origin_regions = Vec::<String>::new();
+        for link in &links {
+            if link.from.region != link.to.region
+                && !link.from.region.is_empty()
+                && !measured_origin_regions.iter().any(|r| r == &link.from.region)
+            {
+                measured_origin_regions.push(link.from.region.clone());
+            }
+        }
+
+        // For regional contributor origins (e.g. London / Chicago VPU contributors) that aren't yet
+        // emitting WireGuard inter-region link_observations, draw clean distribution fan-out arcs
+        // from their origin POP to every other active region POP so selecting them works cleanly.
+        let clusters = map_clusters(status);
+        for (idx, origin) in origins.iter().enumerate() {
+            if origin.region.is_empty()
+                || measured_origin_regions.iter().any(|r| r == &origin.region)
+            {
+                continue;
+            }
+            let origin_node = nodes
+                .iter()
+                .find(|n| n.region == origin.region)
+                .cloned()
+                .unwrap_or_else(|| EdgeNode {
+                    node_id: origin.node_id.clone(),
+                    region: origin.region.clone(),
+                    role: "contributor".to_owned(),
+                    latitude: origin.latitude,
+                    longitude: origin.longitude,
+                    ..EdgeNode::default()
+                });
+            let role = if idx % 2 == 1 { "secondary" } else { "primary" };
+            for cluster in &clusters {
+                let Some(dest) = cluster.nodes.first() else {
+                    continue;
+                };
+                if dest.region == origin.region {
+                    continue;
+                }
+                if !origin.target_regions.is_empty()
+                    && !origin.target_regions.iter().any(|t| t == &dest.region)
+                {
+                    continue;
+                }
+                let Some(path) = map_link_path(&origin_node, dest, role) else {
+                    continue;
+                };
+                links.push(NetworkLink {
+                    key: format!("origin:{}:{}:{}", origin.node_id, origin.region, dest.region),
+                    from: origin_node.clone(),
+                    to: dest.clone(),
+                    role: role.to_owned(),
+                    state: "healthy".to_owned(),
+                    tone: "healthy",
+                    throughput_bps: None,
+                    rtt_us: None,
+                    rtt_ms: None,
+                    jitter_ms: None,
+                    loss_percent: Some(0.0),
+                    sample_count: 0,
+                    observed_unix_ms: status.updated_unix_ms,
+                    reporting: "contributor-origin".to_owned(),
+                    generation: None,
+                    path,
+                });
+            }
+        }
+
+        if origin_filter == "all" || origin_filter.is_empty() {
+            links
+        } else {
+            links
+                .into_iter()
+                .filter(|link| link.from.region == origin_filter)
+                .collect()
+        }
     }
 
     fn format_map_node_scale(status: &MeshStatus) -> String {
@@ -3594,6 +4450,8 @@ mod app {
             "error"
         } else if node.draining {
             "warn"
+        } else if node.role == "contributor" {
+            "healthy"
         } else if node.node_id == status.node.node_id {
             relay_health_tone(&status.relay_session)
         } else if let Some(relay) = status
@@ -3651,13 +4509,18 @@ mod app {
 
     fn relay_health_tone(relay: &needletail_mission_control::RelayIngress) -> &'static str {
         let state = relay.failover_controller_state.to_ascii_lowercase();
-        if relay.errors() > 0
-            || state.contains("unavailable")
+        let errors = relay.errors();
+        let received = relay.datagrams_received.max(relay.decoded_objects);
+        if state.contains("unavailable")
             || state.contains("failed")
             || state.contains("error")
+            || (errors > 0 && received == 0)
         {
             "error"
-        } else if state.contains("degraded") {
+        } else if state.contains("degraded")
+            || relay.failover_command_send_errors > 0
+            || (received > 0 && errors.saturating_mul(100) >= received)
+        {
             "warn"
         } else {
             "healthy"
@@ -3676,7 +4539,7 @@ mod app {
 
     fn map_clusters(status: &MeshStatus) -> Vec<MapCluster> {
         let mut clusters = Vec::<MapCluster>::new();
-        for node in bounded_nodes(status) {
+        for node in bounded_map_nodes(status) {
             let Some((latitude, longitude)) = node_coordinates(&node) else {
                 continue;
             };
@@ -3690,6 +4553,39 @@ mod app {
                 clusters.push(MapCluster {
                     key,
                     nodes: vec![node],
+                    left,
+                    top,
+                });
+            }
+        }
+        for origin in effective_contributor_origins(status) {
+            if clusters
+                .iter()
+                .any(|c| c.nodes.iter().any(|n| n.region == origin.region))
+            {
+                continue;
+            }
+            let synth = EdgeNode {
+                node_id: origin.node_id.clone(),
+                region: origin.region.clone(),
+                role: "contributor".to_owned(),
+                latitude: origin.latitude,
+                longitude: origin.longitude,
+                ..EdgeNode::default()
+            };
+            let Some((latitude, longitude)) = node_coordinates(&synth) else {
+                continue;
+            };
+            let Some((left, top)) = project_node(&synth) else {
+                continue;
+            };
+            let key = format!("{latitude:.3}:{longitude:.3}");
+            if let Some(cluster) = clusters.iter_mut().find(|cluster| cluster.key == key) {
+                cluster.nodes.push(synth);
+            } else {
+                clusters.push(MapCluster {
+                    key,
+                    nodes: vec![synth],
                     left,
                     top,
                 });
@@ -3995,11 +4891,11 @@ mod app {
             match self {
                 Self::Thumbs => {
                     (feed.role != "source" && feed.height > 0 && feed.height <= 576)
-                        || feed.height == 0
+                        || (feed.height == 0 && (feed.role == "video" || feed.role == "source"))
                 }
                 Self::UpTo720 => {
                     (feed.role != "source" && feed.height > 0 && feed.height <= 720)
-                        || feed.height == 0
+                        || (feed.height == 0 && (feed.role == "video" || feed.role == "source"))
                 }
                 Self::All => true,
             }
@@ -4027,13 +4923,23 @@ mod app {
         }
     }
 
-    #[derive(serde::Serialize)]
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
     struct JsGridSpec {
         id: String,
         #[serde(rename = "videoId")]
         video_id: String,
         url: String,
     }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct ObserverFeedSlot {
+        id: String,
+        height: u16,
+        is_source: bool,
+    }
+
+    const OBSERVER_FEED_GRACE_MS: u64 = 20_000;
+    const OBSERVER_SESSION_REFRESH_MS: u32 = 600_000;
 
     #[derive(serde::Deserialize)]
     struct SwitchIngestResponse {
@@ -4061,6 +4967,20 @@ mod app {
         path.to_owned()
     }
 
+    fn observer_playlist_url(
+        session: Option<&ObserverSession>,
+        info: &ObserverInfo,
+        slot: usize,
+        stream_id: &str,
+        playlist: &str,
+    ) -> String {
+        if let Some(url) = session.and_then(|s| s.stream_playlist_url(stream_id, playlist)) {
+            return url;
+        }
+        let path = format!("/live/{stream_id}/{playlist}");
+        observer_stream_url(info, slot, &path)
+    }
+
     fn format_mbps(bps: u64) -> String {
         if bps == 0 {
             "—".to_owned()
@@ -4086,7 +5006,6 @@ mod app {
         edge: ReadSignal<Option<MeshStatus>>,
         on_refresh: Callback<()>,
     ) -> impl IntoView {
-        let _ = edge;
         let (mode, set_mode) = signal(ObserverMode::Grid);
         let (filter, set_filter) = signal(ObserverFilter::Thumbs);
         let (engine, set_engine) = signal(PlayerEngine::HlsJs);
@@ -4094,10 +5013,12 @@ mod app {
         let (focused_id, set_focused_id) = signal(None::<String>);
         let (observer_info, set_observer_info) = signal(ObserverInfo::default());
         let (info_loaded, set_info_loaded) = signal(false);
+        let (observer_session, set_observer_session) = signal(None::<ObserverSession>);
+        let (session_loaded, set_session_loaded) = signal(false);
         let (switch_banner, set_switch_banner) = signal(None::<String>);
         let (switching, set_switching) = signal(false);
         let (metrics, set_metrics) = signal(ObserverPlayerSnapshot::default());
-        let (master_m3u8, set_master_m3u8) = signal(String::from("Loading /live/1/master.m3u8…"));
+        let (master_m3u8, set_master_m3u8) = signal(String::from("Loading live playlist…"));
 
         // Fetch optional local/lab observer metadata (SRT/RIST switcher + port pool).
         spawn_local(async move {
@@ -4111,7 +5032,84 @@ mod app {
             set_info_loaded.set(true);
         });
 
-        let all_feeds = Memo::new(move |_| build_observer_feeds(contrib.get().as_ref()));
+        // Fetch nearest edge origin + short-lived NTL1 listen ticket for staff playback,
+        // and refresh every 10 min (before the 15-min ticket TTL expires).
+        let fetch_observer_session = move || {
+            spawn_local(async move {
+                if let Ok(resp) = Request::get("/v1/admin/observer-session")
+                    .credentials(RequestCredentials::Include)
+                    .send()
+                    .await
+                {
+                    if resp.ok() {
+                        if let Ok(sess) = resp.json::<ObserverSession>().await {
+                            if sess.has_origin() {
+                                set_observer_session.set(Some(sess));
+                            }
+                        }
+                    }
+                }
+                set_session_loaded.set(true);
+            });
+        };
+        fetch_observer_session();
+        let session_refresh_interval = StoredValue::new_local(Interval::new(
+            OBSERVER_SESSION_REFRESH_MS,
+            move || {
+                if document_is_visible() {
+                    fetch_observer_session();
+                }
+            },
+        ));
+
+        // Retain recently seen feeds for 20s so a single missed /api/mesh poll never
+        // drops a live <video> card or tears down its hls.js instance.
+        let (sticky_feeds, set_sticky_feeds) =
+            signal(Vec::<(ObserverFeedDescriptor, u64)>::new());
+        Effect::new(move |_| {
+            let fresh = build_observer_feeds_with_mesh(contrib.get().as_ref(), edge.get().as_ref());
+            let now = now_unix_ms();
+            set_sticky_feeds.update(|entries| {
+                let mut by_id: std::collections::BTreeMap<String, (ObserverFeedDescriptor, u64)> =
+                    std::collections::BTreeMap::new();
+                for (feed, seen_ms) in entries.drain(..) {
+                    if now.saturating_sub(seen_ms) <= OBSERVER_FEED_GRACE_MS {
+                        by_id.insert(feed.id.clone(), (feed, seen_ms));
+                    }
+                }
+                for feed in fresh {
+                    by_id.insert(feed.id.clone(), (feed, now));
+                }
+                let mut merged: Vec<(ObserverFeedDescriptor, u64)> = by_id.into_values().collect();
+                merged.sort_by(|(a, _), (b, _)| {
+                    let a_rank = match a.role.as_str() {
+                        "source" => 0_u8,
+                        "audio" => 2_u8,
+                        _ => 1_u8,
+                    };
+                    let b_rank = match b.role.as_str() {
+                        "source" => 0_u8,
+                        "audio" => 2_u8,
+                        _ => 1_u8,
+                    };
+                    a_rank.cmp(&b_rank).then_with(|| {
+                        match (a.id.parse::<u64>().ok(), b.id.parse::<u64>().ok()) {
+                            (Some(x), Some(y)) => x.cmp(&y),
+                            _ => a.id.cmp(&b.id),
+                        }
+                    })
+                });
+                *entries = merged;
+            });
+        });
+
+        let all_feeds = Memo::new(move |_| {
+            sticky_feeds
+                .get()
+                .into_iter()
+                .map(|(feed, _)| feed)
+                .collect::<Vec<_>>()
+        });
         let visible_feeds = Memo::new(move |_| {
             let feeds = all_feeds.get();
             let flt = filter.get();
@@ -4122,54 +5120,121 @@ mod app {
                 filtered
             }
         });
+        // Structural grid slots (no fluctuating bitrate/frame/label fields) so Leptos <For>
+        // never re-diffs or moves live <video> DOM nodes on 5-second telemetry polls.
+        let visible_feed_slots = Memo::new(move |_| {
+            visible_feeds
+                .get()
+                .into_iter()
+                .map(|f| ObserverFeedSlot {
+                    is_source: f.role == "source" || f.role == "video",
+                    id: f.id,
+                    height: f.height,
+                })
+                .collect::<Vec<_>>()
+        });
+        // Memoized grid player specs so js_observer_sync_grid is ONLY invoked when the
+        // actual set of stream IDs, playback URLs, or edge session changes.
+        let grid_sync_specs = Memo::new(move |_| {
+            let info = observer_info.get();
+            let session = observer_session.get();
+            let slots = visible_feed_slots.get();
+            slots
+                .iter()
+                .enumerate()
+                .map(|(idx, s)| JsGridSpec {
+                    id: s.id.clone(),
+                    video_id: format!("nt-obs-vid-{}", s.id),
+                    url: observer_playlist_url(
+                        session.as_ref(),
+                        &info,
+                        idx,
+                        &s.id,
+                        "stream.m3u8",
+                    ),
+                })
+                .collect::<Vec<_>>()
+        });
 
-        let fetch_master_m3u8 = move || {
-            let source_id = all_feeds
-                .get_untracked()
-                .first()
+        let load_abr_playlist = move |sync_player: bool, eng_override: Option<String>| {
+            let feeds = all_feeds.get_untracked();
+            let source_id = feeds
+                .iter()
+                .find(|f| f.role != "audio")
+                .or_else(|| feeds.first())
                 .map(|f| f.id.clone())
                 .unwrap_or_else(|| "1".to_owned());
-            let path = format!("/live/{source_id}/master.m3u8");
+            let info = observer_info.get_untracked();
+            let session = observer_session.get_untracked();
+            let master_url =
+                observer_playlist_url(session.as_ref(), &info, 11, &source_id, "master.m3u8");
+            let stream_url =
+                observer_playlist_url(session.as_ref(), &info, 11, &source_id, "stream.m3u8");
+            let eng = eng_override.unwrap_or_else(|| engine.get_untracked().as_str().to_owned());
             spawn_local(async move {
-                match Request::get(&path).send().await {
+                match Request::get(&master_url).send().await {
                     Ok(resp) if resp.ok() => {
                         if let Ok(text) = resp.text().await {
                             set_master_m3u8.set(text);
                         }
+                        if sync_player {
+                            let _ = js_observer_sync_abr("nt-observer-abr-video", &master_url, &eng);
+                        }
                     }
-                    Ok(resp) => set_master_m3u8.set(format!("HTTP {}", resp.status())),
-                    Err(err) => set_master_m3u8.set(format!("Error: {err}")),
+                    Ok(resp) if resp.status() == 404 => {
+                        let master_status = resp.status();
+                        match Request::get(&stream_url).send().await {
+                            Ok(fallback) if fallback.ok() => {
+                                if let Ok(text) = fallback.text().await {
+                                    set_master_m3u8.set(format!(
+                                        "# master.m3u8 returned HTTP {master_status} — playing stream.m3u8\n{text}"
+                                    ));
+                                }
+                            }
+                            Ok(fallback) => {
+                                set_master_m3u8.set(format!(
+                                    "master.m3u8 HTTP {master_status}; stream.m3u8 HTTP {}",
+                                    fallback.status()
+                                ));
+                            }
+                            Err(err) => {
+                                set_master_m3u8.set(format!(
+                                    "master.m3u8 HTTP {master_status}; fallback error: {err}"
+                                ));
+                            }
+                        }
+                        if sync_player {
+                            let _ = js_observer_sync_abr("nt-observer-abr-video", &stream_url, &eng);
+                        }
+                    }
+                    Ok(resp) => {
+                        set_master_m3u8.set(format!("HTTP {}", resp.status()));
+                        if sync_player {
+                            let _ = js_observer_sync_abr("nt-observer-abr-video", &stream_url, &eng);
+                        }
+                    }
+                    Err(err) => {
+                        set_master_m3u8.set(format!("Error: {err}"));
+                        if sync_player {
+                            let _ = js_observer_sync_abr("nt-observer-abr-video", &stream_url, &eng);
+                        }
+                    }
                 }
             });
         };
 
-        // Sync JS players whenever visible feeds, mode, engine, or port pool changes.
+        // Sync JS players ONLY when structural specs (IDs/URLs), mode, or engine actually change.
         Effect::new(move |_| {
-            if !info_loaded.get() {
+            if !info_loaded.get() || !session_loaded.get() {
                 return;
             }
-            let info = observer_info.get();
             let cur_mode = mode.get();
             let cur_engine = engine.get().as_str();
-            let feeds = all_feeds.get();
-            let visible = visible_feeds.get();
+            let specs = grid_sync_specs.get();
 
             match cur_mode {
                 ObserverMode::Grid => {
                     let _ = js_observer_sync_abr("nt-observer-abr-video", "", cur_engine);
-                    let specs: Vec<JsGridSpec> = visible
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, f)| {
-                            let slot = feeds.iter().position(|x| x.id == f.id).unwrap_or(idx);
-                            let path = format!("/live/{}/stream.m3u8", f.id);
-                            JsGridSpec {
-                                id: f.id.clone(),
-                                video_id: format!("nt-obs-vid-{}", f.id),
-                                url: observer_stream_url(&info, slot, &path),
-                            }
-                        })
-                        .collect();
                     if let Ok(json) = serde_json::to_string(&specs) {
                         let eng = cur_engine.to_owned();
                         Timeout::new(50, move || {
@@ -4180,18 +5245,11 @@ mod app {
                 }
                 ObserverMode::Abr => {
                     let _ = js_observer_sync_grid("[]", cur_engine);
-                    let source_id = feeds
-                        .first()
-                        .map(|f| f.id.clone())
-                        .unwrap_or_else(|| "1".to_owned());
-                    let path = format!("/live/{source_id}/master.m3u8");
-                    let url = observer_stream_url(&info, 11, &path);
                     let eng = cur_engine.to_owned();
                     Timeout::new(50, move || {
-                        let _ = js_observer_sync_abr("nt-observer-abr-video", &url, &eng);
+                        load_abr_playlist(true, Some(eng));
                     })
                     .forget();
-                    fetch_master_m3u8();
                 }
             }
         });
@@ -4205,6 +5263,7 @@ mod app {
             }
         }));
         on_cleanup(move || {
+            session_refresh_interval.dispose();
             poll_interval.dispose();
             let _ = js_observer_destroy_all();
         });
@@ -4299,15 +5358,15 @@ mod app {
                                 <button
                                     class=move || if filter.get() == ObserverFilter::Thumbs { "active" } else { "" }
                                     on:click=move |_| set_filter.set(ObserverFilter::Thumbs)
-                                >"Thumbs ≤576p"</button>
+                                >"Video / ≤576p"</button>
                                 <button
                                     class=move || if filter.get() == ObserverFilter::UpTo720 { "active" } else { "" }
                                     on:click=move |_| set_filter.set(ObserverFilter::UpTo720)
-                                >"≤720p"</button>
+                                >"Video / ≤720p"</button>
                                 <button
                                     class=move || if filter.get() == ObserverFilter::All { "active" } else { "" }
                                     on:click=move |_| set_filter.set(ObserverFilter::All)
-                                >"All (incl 4K/HD)"</button>
+                                >"All (incl 4K/Audio)"</button>
                             </div>
                         </Show>
 
@@ -4339,6 +5398,18 @@ mod app {
                     </div>
 
                     <div class="observer-controls">
+                        {move || observer_session.get().and_then(|sess| {
+                            let host = sess.display_host()?;
+                            let label = match sess.rtt_ms {
+                                Some(rtt) => format!("Edge: {host} · {rtt} ms"),
+                                None if !sess.region.is_empty() => format!("Edge: {host} · {}", sess.region),
+                                None => format!("Edge: {host}"),
+                            };
+                            let title = format!("Streaming via nearest edge ({})", nonempty_owned(sess.region, "auto"));
+                            Some(view! {
+                                <span class="cmd-pill accent" title=title>{label}</span>
+                            })
+                        })}
                         <button class="action-button" on:click=move |_| { let _ = js_observer_resync(None); }>
                             "Resync Live"
                         </button>
@@ -4361,18 +5432,34 @@ mod app {
 
                 <div class="summary-grid observer-summary">
                     <SummaryCard
-                        label="Hardware backend"
+                        label="Playback origin"
                         value=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| tc.backend)
-                                .unwrap_or_else(|| "passthrough".to_owned())
+                                .or_else(|| {
+                                    observer_session
+                                        .get()
+                                        .and_then(|s| s.display_host())
+                                })
+                                .unwrap_or_else(|| "mesh-direct".to_owned())
                         }
                         detail=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| format!("state={} · auto_probe={}", tc.state, tc.auto_probe_source))
-                                .unwrap_or_else(|| "awaiting transcoder status".to_owned())
+                                .or_else(|| {
+                                    observer_session.get().map(|s| {
+                                        let rtt = s
+                                            .rtt_ms
+                                            .map(|v| format!(" · {v} ms RTT"))
+                                            .unwrap_or_default();
+                                        format!("region {}{rtt}", nonempty_owned(s.region, "auto"))
+                                    })
+                                })
+                                .unwrap_or_else(|| "live mesh discovery".to_owned())
                         }
                     />
                     <SummaryCard
@@ -4388,26 +5475,38 @@ mod app {
                                 .unwrap_or_default();
                             if !active.is_empty() {
                                 active.join(", ")
+                            } else if let Some(proto) = observer_info.get().active_ingest {
+                                proto.to_uppercase()
                             } else {
-                                observer_info.get().active_ingest
-                                    .map(|p| p.to_uppercase())
-                                    .unwrap_or_else(|| "idle".to_owned())
+                                let feeds = all_feeds.get();
+                                if !feeds.is_empty() {
+                                    format!("{} live streams", feeds.len())
+                                } else {
+                                    "idle".to_owned()
+                                }
                             }
                         }
                         detail=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .map(|c| format!(
                                     "{} CC errors · {} drops",
                                     c.runtime.mpeg_ts.continuity_errors,
                                     c.runtime.mpeg_ts.payload_drops
                                 ))
-                                .unwrap_or_else(|| "telemetry opening".to_owned())
+                                .unwrap_or_else(|| {
+                                    let feeds = all_feeds.get();
+                                    let vids = feeds.iter().filter(|f| f.role != "audio").count();
+                                    let auds = feeds.len().saturating_sub(vids);
+                                    format!("{vids} video · {auds} audio from /api/mesh")
+                                })
                         }
                     />
                     <SummaryCard
                         label="Live source"
                         value=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| format!(
                                     "{}×{} {}",
@@ -4415,39 +5514,74 @@ mod app {
                                     tc.source_height,
                                     tc.source_codec.unwrap_or_default().to_uppercase()
                                 ))
+                                .or_else(|| {
+                                    metrics
+                                        .get()
+                                        .feeds
+                                        .into_iter()
+                                        .find(|m| m.width > 0 && m.height > 0)
+                                        .map(|m| format!("{}×{}", m.width, m.height))
+                                })
+                                .or_else(|| {
+                                    all_feeds
+                                        .get()
+                                        .into_iter()
+                                        .find(|f| f.role != "audio" && f.avg_bps > 0)
+                                        .map(|f| format_mbps(f.avg_bps))
+                                })
                                 .unwrap_or_else(|| "—".to_owned())
                         }
                         detail=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| format!(
                                     "decoded {} · {:.2} fps",
                                     tc.decoded_frames,
                                     tc.frame_rate_millihertz as f64 / 1_000.0
                                 ))
-                                .unwrap_or_else(|| "waiting for video".to_owned())
+                                .unwrap_or_else(|| {
+                                    let playing = metrics.get().feeds.iter().filter(|m| m.playing).count();
+                                    if playing > 0 {
+                                        format!("{playing} browser player(s) decoding live")
+                                    } else {
+                                        "waiting for video decode".to_owned()
+                                    }
+                                })
                         }
                     />
                     <SummaryCard
-                        label="Transcoded outputs"
+                        label="Observable streams"
                         value=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| {
                                     let active = tc.renditions.iter().filter(|r| r.active).count();
                                     format!("{active} / {} active", tc.renditions.len())
                                 })
-                                .unwrap_or_else(|| "—".to_owned())
+                                .unwrap_or_else(|| {
+                                    let feeds = all_feeds.get();
+                                    let vids = feeds.iter().filter(|f| f.role != "audio").count();
+                                    if !feeds.is_empty() {
+                                        format!("{vids} video / {} total", feeds.len())
+                                    } else {
+                                        "—".to_owned()
+                                    }
+                                })
                         }
                         detail=move || {
-                            contrib.get()
+                            contrib
+                                .get()
                                 .and_then(|c| c.transcoder)
                                 .map(|tc| format!(
                                     "encoded {} · audio_drop {}",
                                     tc.encoded_frames,
                                     tc.dropped_audio_frames
                                 ))
-                                .unwrap_or_else(|| "no ladder reported".to_owned())
+                                .unwrap_or_else(|| {
+                                    format!("{} shown in current filter", visible_feeds.get().len())
+                                })
                         }
                     />
                     <SummaryCard
@@ -4470,12 +5604,12 @@ mod app {
                 <Show when=move || mode.get() == ObserverMode::Grid>
                     <div class="observer-grid">
                         <For
-                            each=move || visible_feeds.get()
-                            key=|f| format!("{}:{}", f.id, f.height)
-                            let(feed)
+                            each=move || visible_feed_slots.get()
+                            key=|s| format!("{}:{}", s.id, s.height)
+                            let(slot)
                         >
                             {
-                                let feed_id = feed.id.clone();
+                                let feed_id = slot.id.clone();
                                 let id_focus = feed_id.clone();
                                 let id_focus_cls = feed_id.clone();
                                 let id_mute = feed_id.clone();
@@ -4487,15 +5621,16 @@ mod app {
                                 let id_buf = feed_id.clone();
                                 let id_err = feed_id.clone();
                                 let id_frm = feed_id.clone();
-                                let is_source = feed.role == "source";
-                                let target_tag = format!(
-                                    "stream {} · {}×{} · {}",
-                                    feed.id,
-                                    feed.width,
-                                    feed.height,
-                                    format_mbps(feed.avg_bps)
-                                );
-                                let video_el_id = format!("nt-obs-vid-{}", feed.id);
+                                let id_lbl = feed_id.clone();
+                                let id_tag = feed_id.clone();
+                                let id_path = feed_id.clone();
+                                let is_source = slot.is_source;
+                                let fallback_label = format!("Stream {}", slot.id);
+                                let fallback_role = if is_source { "video".to_owned() } else { "audio".to_owned() };
+                                let fallback_w: u16 = 0;
+                                let fallback_h = slot.height;
+                                let fallback_bps: u64 = 0;
+                                let video_el_id = format!("nt-obs-vid-{}", slot.id);
 
                                 view! {
                                     <article class=move || {
@@ -4508,9 +5643,26 @@ mod app {
                                     }>
                                         <div class="observer-card-head">
                                             <div class="observer-card-title">
-                                                <strong>{feed.label.clone()}</strong>
+                                                <strong>{move || {
+                                                    all_feeds
+                                                        .get()
+                                                        .into_iter()
+                                                        .find(|x| x.id == id_lbl)
+                                                        .map(|x| x.label)
+                                                        .unwrap_or_else(|| fallback_label.clone())
+                                                }}</strong>
                                             </div>
-                                            <span class="observer-card-tag">{target_tag}</span>
+                                            <span class="observer-card-tag">{move || {
+                                                let cur = all_feeds.get().into_iter().find(|x| x.id == id_tag);
+                                                let (w, h, bps, role) = cur
+                                                    .map(|x| (x.width, x.height, x.avg_bps, x.role))
+                                                    .unwrap_or_else(|| (fallback_w, fallback_h, fallback_bps, fallback_role.clone()));
+                                                if w > 0 && h > 0 {
+                                                    format!("stream {} · {w}×{h} · {}", id_tag, format_mbps(bps))
+                                                } else {
+                                                    format!("stream {} · {role} · {}", id_tag, format_mbps(bps))
+                                                }
+                                            }}</span>
                                         </div>
                                         <div class="observer-video-wrap">
                                             <video id=video_el_id muted autoplay playsinline></video>
@@ -4551,11 +5703,12 @@ mod app {
                                                 <strong>{move || metrics_for(&id_buf).and_then(|s| s.buffer_ms).map(|v| format!("{v} ms")).unwrap_or_else(|| "—".to_owned())}</strong>
                                             </div>
                                             <div>
-                                                <span>"FRAMES"</span>
+                                                <span>"FRAMES / HEAD"</span>
                                                 <strong>{move || {
                                                     all_feeds.get()
                                                         .into_iter()
                                                         .find(|x| x.id == id_frm)
+                                                        .filter(|x| x.frames > 0)
                                                         .map(|x| x.frames.to_string())
                                                         .unwrap_or_else(|| "—".to_owned())
                                                 }}</strong>
@@ -4565,7 +5718,11 @@ mod app {
                                             <span class="observer-path">
                                                 {move || match metrics_for(&id_err).and_then(|s| s.error) {
                                                     Some(err) => format!("err: {err}"),
-                                                    None => format!("/live/{}/stream.m3u8", feed.id),
+                                                    None => observer_session
+                                                        .get()
+                                                        .and_then(|s| s.display_host())
+                                                        .map(|host| format!("{host}/live/{id_path}/stream.m3u8"))
+                                                        .unwrap_or_else(|| format!("/live/{id_path}/stream.m3u8")),
                                                 }}
                                             </span>
                                             <div class="observer-mini-actions">
@@ -4588,12 +5745,17 @@ mod app {
                             }
                         </For>
                     </div>
+                    {move || visible_feeds.get().is_empty().then(|| view! {
+                        <section class="data-panel">
+                            <p class="awaiting">"Waiting for active video or audio streams from /api/mesh or contributor transcoder…"</p>
+                        </section>
+                    })}
                 </Show>
 
                 <Show when=move || mode.get() == ObserverMode::Abr>
                     <div class="observer-abr-grid">
                         <section class="data-panel">
-                            <PanelTitle title="Adaptive Master Playlist" detail="Live ABR playback of /live/1/master.m3u8" />
+                            <PanelTitle title="Adaptive Master Playlist" detail="Live ABR playback (master.m3u8 with stream.m3u8 fallback)" />
                             <div class="observer-video-wrap observer-abr-video">
                                 <video id="nt-observer-abr-video" muted autoplay playsinline controls></video>
                             </div>
@@ -4635,8 +5797,8 @@ mod app {
 
                         <section class="data-panel">
                             <div class="observer-m3u8-head">
-                                <PanelTitle title="Live master.m3u8" detail="Multivariant playlist served by edge" />
-                                <button class="action-button" on:click=move |_| fetch_master_m3u8()>"Refresh"</button>
+                                <PanelTitle title="Live playlist" detail="Multivariant master.m3u8 or media stream.m3u8 served by edge" />
+                                <button class="action-button" on:click=move |_| load_abr_playlist(false, None)>"Refresh"</button>
                             </div>
                             <pre class="observer-m3u8-pre">{move || master_m3u8.get()}</pre>
                         </section>
@@ -4646,7 +5808,7 @@ mod app {
                 <section class="data-panel table-panel">
                     <PanelTitle
                         title="All versions & live latency"
-                        detail="Hardware transcoder ladder joined with live browser decoder telemetry"
+                        detail="Transcoder ladder and discovered mesh streams joined with live browser decoder telemetry"
                     />
                     <div class="table-shell">
                         <table>
@@ -4659,7 +5821,7 @@ mod app {
                                     <th>"Bitrate"</th>
                                     <th>"Latency"</th>
                                     <th>"Buffer"</th>
-                                    <th>"Frames"</th>
+                                    <th>"Frames / Head"</th>
                                     <th>"Dropped"</th>
                                     <th>"State"</th>
                                 </tr>
@@ -4678,11 +5840,16 @@ mod app {
                                         let id_st = feed.id.clone();
                                         let id_frm = feed.id.clone();
                                         let active_flag = feed.active;
+                                        let target_label = if feed.width > 0 && feed.height > 0 {
+                                            format!("{}×{}", feed.width, feed.height)
+                                        } else {
+                                            feed.role.clone()
+                                        };
                                         view! {
                                             <tr>
                                                 <td class="strong-cell">{feed.id.clone()}</td>
                                                 <td>{feed.role.clone()}</td>
-                                                <td class="mono-cell">{format!("{}×{}", feed.width, feed.height)}</td>
+                                                <td class="mono-cell">{target_label}</td>
                                                 <td class="mono-cell">{move || match metrics_for(&id_dec) {
                                                     Some(s) if s.width > 0 => format!("{}×{}", s.width, s.height),
                                                     Some(_) => "waiting…".to_owned(),
@@ -4695,6 +5862,7 @@ mod app {
                                                     all_feeds.get()
                                                         .into_iter()
                                                         .find(|x| x.id == id_frm)
+                                                        .filter(|x| x.frames > 0)
                                                         .map(|x| x.frames.to_string())
                                                         .unwrap_or_else(|| "—".to_owned())
                                                 }}</td>

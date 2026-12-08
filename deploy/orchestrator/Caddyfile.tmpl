@@ -1,7 +1,8 @@
 # Managed by scripts/linode-orchestrator-bootstrap.py
-# Hosts the Needletail Leptos Operations & Control UI (mission-control/dist)
-# with automatic TLS, same-origin /api/mesh (local operations collector over
-# WireGuard 10.100.0.0/24), and same-origin /v1/* proxy to api.wavey.io.
+# Hosts the unified Needletail Leptos UI (mission-control/dist) for
+# wavey.io/ops (staff-gated), wavey.io/status (public read-only), and
+# wavey.io/app (slim customer app), plus local /api/mesh collector proxy
+# and same-origin /v1/* proxy to the Wavey Cloud API.
 
 {domain} {
     encode zstd gzip
@@ -13,11 +14,16 @@
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
     }
 
-    # Restrict ops.wavey.io strictly to authenticated @wavey.ai staff.
-    # Unauthenticated browsers redirect to app.wavey.io/login; non-staff receive 403.
-    forward_auth {cloud_api_upstream} {
-        uri /v1/admin/ops-gate
-        header_up Host {upstream_hostport}
+    # Public read-only live status page & mesh telemetry (no /v1/* mutations)
+    handle /status* {
+        root * {ui_dist_dir}
+        try_files {path} /index.html
+        file_server
+    }
+
+    handle /_mc/* {
+        root * {ui_dist_dir}
+        file_server
     }
 
     # Live operations telemetry snapshot from local needletail-operations-collector
@@ -33,36 +39,21 @@
         }
     }
 
-    # Hosted Leptos WASM SPA
+    # Staff-gated Operations dashboard (/ops and root)
     handle {
+        # Restrict operations UI strictly to authenticated @wavey.ai staff.
+        # Unauthenticated browsers redirect to wavey.io/app/login; non-staff receive 403.
+        forward_auth {cloud_api_upstream} {
+            uri /v1/admin/ops-gate
+            header_up Host {upstream_hostport}
+        }
         root * {ui_dist_dir}
         try_files {path} /index.html
         file_server
     }
 }
 
-# Public read-only live status page (blocks /v1/* control plane mutations)
+# Legacy status.wavey.io redirects cleanly to wavey.io/status
 status.wavey.io {
-    encode zstd gzip
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-    }
-
-    handle /api/mesh* {
-        reverse_proxy 127.0.0.1:{collector_port}
-    }
-
-    handle /v1/* {
-        respond "Forbidden on read-only status host" 403
-    }
-
-    handle {
-        root * {ui_dist_dir}
-        try_files {path} /index.html
-        file_server
-    }
+    redir https://wavey.io/status{uri} 301
 }

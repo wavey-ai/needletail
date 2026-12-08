@@ -1,6 +1,28 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub mod cloud;
+
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(num)) => {
+            if let Some(u) = num.as_u64() {
+                Ok(Some(u))
+            } else if let Some(f) = num.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+                Ok(Some(f.round() as u64))
+            } else {
+                Ok(None)
+            }
+        }
+        Some(serde_json::Value::String(s)) => Ok(s.trim().parse::<u64>().ok()),
+        _ => Ok(None),
+    }
+}
 
 pub const HISTOGRAM_BOUNDS_US: [u64; 13] = [
     100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
@@ -13,6 +35,7 @@ pub const PUBLICATION_AVAILABILITY_BOUNDS_US: [u64; 16] = [
 
 pub const MAX_STREAM_ROWS: usize = 12;
 pub const MAX_NODE_ROWS: usize = 16;
+pub const MAX_MAP_NODES: usize = 128;
 pub const MAX_EDGE_ROWS: usize = 12;
 pub const MAX_SESSION_ROWS: usize = 12;
 pub const MAX_EVENT_ROWS: usize = 16;
@@ -108,6 +131,49 @@ pub struct ObserverInfo {
     pub stream_port_count: Option<u16>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ObserverSession {
+    pub edge_origin: String,
+    pub region: String,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    pub rtt_ms: Option<u64>,
+    pub ticket: String,
+}
+
+impl ObserverSession {
+    pub fn has_origin(&self) -> bool {
+        !self.edge_origin.trim().is_empty()
+    }
+
+    pub fn display_host(&self) -> Option<String> {
+        let raw = self.edge_origin.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let without_scheme = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))
+            .unwrap_or(raw);
+        let authority = without_scheme.split('/').next().unwrap_or("");
+        let host = authority.split(':').next().unwrap_or("").trim();
+        (!host.is_empty()).then(|| host.to_owned())
+    }
+
+    pub fn stream_playlist_url(&self, stream_id: &str, playlist: &str) -> Option<String> {
+        let origin = self.edge_origin.trim().trim_end_matches('/');
+        if origin.is_empty() {
+            return None;
+        }
+        let ticket = self.ticket.trim();
+        if ticket.is_empty() {
+            Some(format!("{origin}/live/{stream_id}/{playlist}"))
+        } else {
+            Some(format!("{origin}/live/{stream_id}/{playlist}?t={ticket}"))
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ObserverFeedDescriptor {
     pub id: String,
@@ -172,74 +238,159 @@ pub struct ObserverPlayerSnapshot {
 /// telemetry (or fall back to the contributor's default advertised stream when
 /// no transcoder ladder is configured).
 pub fn build_observer_feeds(contrib: Option<&ContribStatus>) -> Vec<ObserverFeedDescriptor> {
-    let Some(contrib) = contrib else {
-        return Vec::new();
-    };
-    if let Some(tc) = contrib.transcoder.as_ref().filter(|tc| tc.enabled) {
-        let mut feeds = Vec::with_capacity(tc.renditions.len() + usize::from(!tc.derived_only));
-        if !tc.derived_only {
-            let source_id = if tc.source_stream_id.is_empty() {
+    build_observer_feeds_with_mesh(contrib, None)
+}
+
+/// Build the ordered list of observable live feeds from both contributor
+/// transcoder telemetry AND live mesh edge streams (`/api/mesh`).
+pub fn build_observer_feeds_with_mesh(
+    contrib: Option<&ContribStatus>,
+    edge: Option<&MeshStatus>,
+) -> Vec<ObserverFeedDescriptor> {
+    let mut feeds = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut has_transcoder_feeds = false;
+
+    if let Some(contrib) = contrib {
+        if let Some(tc) = contrib.transcoder.as_ref().filter(|tc| tc.enabled) {
+            has_transcoder_feeds = true;
+            if !tc.derived_only {
+                let source_id = if tc.source_stream_id.is_empty() {
+                    contrib.default_stream_id.clone()
+                } else {
+                    tc.source_stream_id.clone()
+                };
+                if !source_id.is_empty() {
+                    seen_ids.insert(source_id.clone());
+                    feeds.push(ObserverFeedDescriptor {
+                        id: source_id,
+                        role: "source".to_owned(),
+                        label: format!(
+                            "Source {}×{} (passthrough)",
+                            tc.source_width, tc.source_height
+                        ),
+                        width: tc.source_width,
+                        height: tc.source_height,
+                        avg_bps: 20_000_000,
+                        peak_bps: 25_000_000,
+                        codec: tc
+                            .source_codec
+                            .clone()
+                            .unwrap_or_else(|| "h264".to_owned()),
+                        active: tc.state == "active",
+                        frames: tc.decoded_frames,
+                    });
+                }
+            }
+            for (idx, r) in tc.renditions.iter().enumerate() {
+                if !r.stream_id.is_empty() {
+                    seen_ids.insert(r.stream_id.clone());
+                }
+                feeds.push(ObserverFeedDescriptor {
+                    id: r.stream_id.clone(),
+                    role: tc.backend.clone(),
+                    label: format!("Version {} · {}p", idx + 1, r.height),
+                    width: r.width,
+                    height: r.height,
+                    avg_bps: r.average_bandwidth_bps,
+                    peak_bps: r.peak_bandwidth_bps,
+                    codec: r.codec.clone(),
+                    active: r.active,
+                    frames: r.encoded_frames,
+                });
+            }
+        }
+    }
+
+    // Discover all fresh live streams reported across mesh edges.
+    if let Some(mesh) = edge {
+        let summaries = summarize_mesh_streams(mesh);
+        for summary in summaries {
+            if summary.stream_id.is_empty() || !seen_ids.insert(summary.stream_id.clone()) {
+                continue;
+            }
+            let bps = summary.bitrate_bps.unwrap_or(0);
+            let node_word = if summary.nodes_carrying == 1 {
+                "node"
+            } else {
+                "nodes"
+            };
+            let (role, label, codec) = if summary.is_video {
+                let lbl = if bps > 0 {
+                    format!(
+                        "Stream {} · {:.1} Mbps ({} {node_word})",
+                        summary.stream_id,
+                        bps as f64 / 1_000_000.0,
+                        summary.nodes_carrying
+                    )
+                } else {
+                    format!(
+                        "Stream {} · 4K / Video ({} {node_word})",
+                        summary.stream_id, summary.nodes_carrying
+                    )
+                };
+                ("video".to_owned(), lbl, "video".to_owned())
+            } else {
+                let lbl = if bps > 0 {
+                    format!(
+                        "Stream {} · {:.0} kbps Audio ({} {node_word})",
+                        summary.stream_id,
+                        bps as f64 / 1_000.0,
+                        summary.nodes_carrying
+                    )
+                } else {
+                    format!(
+                        "Stream {} · Audio ({} {node_word})",
+                        summary.stream_id, summary.nodes_carrying
+                    )
+                };
+                ("audio".to_owned(), lbl, "audio".to_owned())
+            };
+            feeds.push(ObserverFeedDescriptor {
+                id: summary.stream_id,
+                role,
+                label,
+                width: 0,
+                height: 0,
+                avg_bps: bps,
+                peak_bps: bps,
+                codec,
+                active: true,
+                frames: summary.head_object.unwrap_or(0),
+            });
+        }
+    }
+
+    if !has_transcoder_feeds && feeds.is_empty() {
+        if let Some(contrib) = contrib {
+            let source_id = if !contrib.advertised_hls_stream_id.is_empty() {
+                contrib.advertised_hls_stream_id.clone()
+            } else if !contrib.default_stream_id.is_empty() {
                 contrib.default_stream_id.clone()
             } else {
-                tc.source_stream_id.clone()
+                "1".to_owned()
             };
             feeds.push(ObserverFeedDescriptor {
                 id: source_id,
                 role: "source".to_owned(),
-                label: format!("Source {}×{} (passthrough)", tc.source_width, tc.source_height),
-                width: tc.source_width,
-                height: tc.source_height,
-                avg_bps: 20_000_000,
-                peak_bps: 25_000_000,
-                codec: tc
-                    .source_codec
+                label: "Live source".to_owned(),
+                width: contrib.runtime.fmp4.video_width.unwrap_or(0) as u16,
+                height: contrib.runtime.fmp4.video_height.unwrap_or(0) as u16,
+                avg_bps: 0,
+                peak_bps: 0,
+                codec: contrib
+                    .runtime
+                    .fmp4
+                    .video_codec
                     .clone()
                     .unwrap_or_else(|| "h264".to_owned()),
-                active: tc.state == "active",
-                frames: tc.decoded_frames,
+                active: contrib.status == "active",
+                frames: contrib.runtime.fmp4.video_access_units,
             });
         }
-        for (idx, r) in tc.renditions.iter().enumerate() {
-            feeds.push(ObserverFeedDescriptor {
-                id: r.stream_id.clone(),
-                role: tc.backend.clone(),
-                label: format!("Version {} · {}p", idx + 1, r.height),
-                width: r.width,
-                height: r.height,
-                avg_bps: r.average_bandwidth_bps,
-                peak_bps: r.peak_bandwidth_bps,
-                codec: r.codec.clone(),
-                active: r.active,
-                frames: r.encoded_frames,
-            });
-        }
-        return feeds;
     }
 
-    let source_id = if !contrib.advertised_hls_stream_id.is_empty() {
-        contrib.advertised_hls_stream_id.clone()
-    } else if !contrib.default_stream_id.is_empty() {
-        contrib.default_stream_id.clone()
-    } else {
-        "1".to_owned()
-    };
-    vec![ObserverFeedDescriptor {
-        id: source_id,
-        role: "source".to_owned(),
-        label: "Live source".to_owned(),
-        width: contrib.runtime.fmp4.video_width.unwrap_or(0) as u16,
-        height: contrib.runtime.fmp4.video_height.unwrap_or(0) as u16,
-        avg_bps: 0,
-        peak_bps: 0,
-        codec: contrib
-            .runtime
-            .fmp4
-            .video_codec
-            .clone()
-            .unwrap_or_else(|| "h264".to_owned()),
-        active: contrib.status == "active",
-        frames: contrib.runtime.fmp4.video_access_units,
-    }]
+    feeds
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -605,12 +756,26 @@ pub struct ContribActivity {
     pub seen_unix_ms: u64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContributorOrigin {
+    pub node_id: String,
+    pub region: String,
+    pub site: String,
+    pub label: String,
+    pub kind: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub target_regions: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct MeshStatus {
     pub schema: String,
     pub updated_unix_ms: u64,
     pub contributor: Option<ContribStatus>,
+    pub contributor_origins: Vec<ContributorOrigin>,
     pub node: EdgeNode,
     pub relay_session: RelayIngress,
     pub relay_nodes: Vec<RelayNodeSession>,
@@ -626,6 +791,7 @@ pub struct MeshStatus {
     pub delivery: DeliverySnapshot,
     pub routes: Vec<DeliverySnapshot>,
     pub topology_links: Vec<NetworkTopologyLink>,
+    pub link_observations: Vec<NetworkTopologyLink>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -883,7 +1049,7 @@ impl OperationsCollectorStatus {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NetworkTopologyLink {
     pub from_node_id: String,
@@ -901,6 +1067,14 @@ pub struct NetworkTopologyLink {
     pub sample_count: u64,
     pub observed_unix_ms: u64,
     pub generation: Option<u64>,
+}
+
+impl NetworkTopologyLink {
+    pub fn effective_rtt_ms(&self) -> Option<f64> {
+        self.rtt_ms
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .or_else(|| self.rtt_us.map(|us| us as f64 / 1_000.0))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -944,6 +1118,8 @@ pub struct EdgeService {
     pub active_readers: u64,
     pub requests_served: u64,
     pub bytes_served: u64,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    pub current_egress_bps: Option<u64>,
     pub llhls_tail_requests: u64,
     pub responses_total: u64,
     pub response_errors: u64,
@@ -989,6 +1165,10 @@ pub struct EdgeStream {
     pub canonical_epoch_activation_delay_us: Option<u64>,
     pub bytes_received: u64,
     pub datagrams_received: u64,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    pub bitrate_bps: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    pub part_target_us: Option<u64>,
     pub mesh_lag_parts: Option<u64>,
     pub last_ingest_age_ms: Option<u64>,
     pub stale_threshold_ms: Option<u64>,
@@ -1000,6 +1180,347 @@ pub struct EdgeStream {
 impl EdgeStream {
     pub fn stale(&self) -> Option<bool> {
         Some(self.last_ingest_age_ms? > self.stale_threshold_ms?)
+    }
+
+    pub fn effective_stream_id(&self) -> String {
+        let trimmed = self.stream_id_text.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_owned()
+        } else if self.stream_id > 0 {
+            self.stream_id.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn effective_bitrate_bps(&self) -> Option<u64> {
+        if let Some(bps) = self.bitrate_bps.filter(|&v| v > 0) {
+            return Some(bps);
+        }
+        let bytes = self.latest_local_part_bytes.filter(|&b| b > 0)?;
+        let dur_us = self
+            .latest_local_part_duration_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| ms.saturating_mul(1_000))
+            .or_else(|| self.part_target_us.filter(|&us| us > 0))?;
+        Some(((bytes as f64) * 8.0 * 1_000_000.0 / (dur_us as f64)).round() as u64)
+    }
+
+    pub fn effective_part_target_us(&self) -> Option<u64> {
+        self.part_target_us.filter(|&v| v > 0).or_else(|| {
+            self.latest_local_part_duration_ms
+                .filter(|&ms| ms > 0)
+                .map(|ms| ms.saturating_mul(1_000))
+        })
+    }
+
+    pub fn is_fresh_for_observer(&self) -> bool {
+        let has_activity = self.bitrate_bps.is_some_and(|bps| bps > 0)
+            || self.latest_local_part.is_some()
+            || self.head_object.is_some()
+            || self.bytes_received > 0;
+        if !has_activity {
+            return false;
+        }
+        match (self.last_ingest_age_ms, self.stale_threshold_ms) {
+            (Some(age), Some(thresh)) => age <= thresh,
+            (Some(age), None) => age <= 30_000,
+            (None, _) => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamPerformanceSummary {
+    pub stream_id: String,
+    pub nodes_carrying: usize,
+    pub bitrate_bps: Option<u64>,
+    pub part_target_us: Option<u64>,
+    pub activation_delay_p50_us: Option<u64>,
+    pub activation_delay_max_us: Option<u64>,
+    pub max_ingest_age_ms: Option<u64>,
+    pub max_lag_parts: Option<u64>,
+    pub total_gaps: Option<u64>,
+    pub head_object: Option<u64>,
+    pub bytes_received: u64,
+    pub is_video: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnderlayLatencySummary {
+    pub link_count: usize,
+    pub measured_count: usize,
+    pub region_count: usize,
+    pub rtt_p50_ms: Option<f64>,
+    pub rtt_p95_ms: Option<f64>,
+    pub rtt_max_ms: Option<f64>,
+    pub jitter_p50_ms: Option<f64>,
+    pub jitter_max_ms: Option<f64>,
+    pub loss_max_percent: Option<f64>,
+    pub total_throughput_bps: Option<u64>,
+}
+
+fn percentile_sorted_u64(sorted: &[u64], pct: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = ((sorted.len().saturating_mul(pct)).saturating_add(99) / 100)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    Some(sorted[idx])
+}
+
+fn percentile_sorted_f64(sorted: &[f64], pct: usize) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = ((sorted.len().saturating_mul(pct)).saturating_add(99) / 100)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    Some(sorted[idx])
+}
+
+/// Aggregates fresh live streams across all mesh nodes, classifying high-bitrate
+/// or video-cadence streams as video and micro-part/low-bitrate streams as audio.
+/// Sorted deterministically: video first, then numeric stream ID ascending, so
+/// Observer tiles and telemetry rows never jump or remount on bitrate jitter.
+pub fn summarize_mesh_streams(status: &MeshStatus) -> Vec<StreamPerformanceSummary> {
+    struct Acc {
+        nodes: BTreeSet<String>,
+        max_bps: Option<u64>,
+        max_part_us: Option<u64>,
+        activation_delays: Vec<u64>,
+        max_ingest_age_ms: Option<u64>,
+        max_lag_parts: Option<u64>,
+        total_gaps: Option<u64>,
+        max_head: Option<u64>,
+        max_bytes: u64,
+    }
+
+    let mut by_id: BTreeMap<String, Acc> = BTreeMap::new();
+    for s in &status.streams {
+        if !s.is_fresh_for_observer() {
+            continue;
+        }
+        let sid = s.effective_stream_id();
+        if sid.is_empty() {
+            continue;
+        }
+        let entry = by_id.entry(sid).or_insert_with(|| Acc {
+            nodes: BTreeSet::new(),
+            max_bps: None,
+            max_part_us: None,
+            activation_delays: Vec::new(),
+            max_ingest_age_ms: None,
+            max_lag_parts: None,
+            total_gaps: None,
+            max_head: None,
+            max_bytes: 0,
+        });
+        if !s.node_id.is_empty() {
+            entry.nodes.insert(s.node_id.clone());
+        }
+        if let Some(bps) = s.effective_bitrate_bps() {
+            entry.max_bps = Some(entry.max_bps.map_or(bps, |prev| prev.max(bps)));
+        }
+        if let Some(us) = s.effective_part_target_us() {
+            entry.max_part_us = Some(entry.max_part_us.map_or(us, |prev| prev.max(us)));
+        }
+        if let Some(delay) = s.canonical_epoch_activation_delay_us {
+            entry.activation_delays.push(delay);
+        }
+        if let Some(age) = s.last_ingest_age_ms {
+            entry.max_ingest_age_ms = Some(entry.max_ingest_age_ms.map_or(age, |p| p.max(age)));
+        }
+        if let Some(lag) = s.mesh_lag_parts {
+            entry.max_lag_parts = Some(entry.max_lag_parts.map_or(lag, |p| p.max(lag)));
+        }
+        if let Some(gaps) = s.gap_count {
+            entry.total_gaps = Some(entry.total_gaps.unwrap_or(0).saturating_add(gaps));
+        }
+        if let Some(head) = s.head_object.or(s.latest_local_part) {
+            entry.max_head = Some(entry.max_head.map_or(head, |p| p.max(head)));
+        }
+        entry.max_bytes = entry.max_bytes.max(s.bytes_received);
+    }
+
+    let mut out: Vec<StreamPerformanceSummary> = by_id
+        .into_iter()
+        .map(|(stream_id, mut acc)| {
+            acc.activation_delays.sort_unstable();
+            let activation_delay_p50_us = percentile_sorted_u64(&acc.activation_delays, 50);
+            let activation_delay_max_us = acc.activation_delays.last().copied();
+            // 1ms-5ms micro-part streams (e.g. uncompressed multichannel PCM audio)
+            // are audio even when their bitrate exceeds 1.5 Mbps.
+            let is_micro_part_audio = acc.max_part_us.is_some_and(|us| us > 0 && us <= 5_000);
+            let is_video = !is_micro_part_audio
+                && (acc.max_part_us.is_some_and(|us| us >= 15_000)
+                    || (acc.max_part_us.is_none()
+                        && acc.max_bps.is_some_and(|bps| bps >= 1_500_000)));
+            StreamPerformanceSummary {
+                stream_id,
+                nodes_carrying: acc.nodes.len().max(1),
+                bitrate_bps: acc.max_bps,
+                part_target_us: acc.max_part_us,
+                activation_delay_p50_us,
+                activation_delay_max_us,
+                max_ingest_age_ms: acc.max_ingest_age_ms,
+                max_lag_parts: acc.max_lag_parts,
+                total_gaps: acc.total_gaps,
+                head_object: acc.max_head,
+                bytes_received: acc.max_bytes,
+                is_video,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        b.is_video.cmp(&a.is_video).then_with(|| {
+            let an = a.stream_id.parse::<u64>().ok();
+            let bn = b.stream_id.parse::<u64>().ok();
+            match (an, bn) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                _ => a.stream_id.cmp(&b.stream_id),
+            }
+        })
+    });
+    out
+}
+
+/// Sums observed live bitrates across distinct fresh streams in `/api/mesh`.
+pub fn mesh_unique_stream_input_bps(status: &MeshStatus) -> Option<f64> {
+    let total: u64 = summarize_mesh_streams(status)
+        .into_iter()
+        .filter_map(|s| s.bitrate_bps)
+        .fold(0_u64, |acc, v| acc.saturating_add(v));
+    (total > 0).then_some(total as f64)
+}
+
+/// Sums max `bytes_received` per unique fresh stream in `/api/mesh` for monotonic rate deltas.
+pub fn mesh_unique_stream_bytes_received(status: &MeshStatus) -> u64 {
+    summarize_mesh_streams(status)
+        .into_iter()
+        .fold(0_u64, |acc, s| acc.saturating_add(s.bytes_received))
+}
+
+/// Sums instantaneous `current_egress_bps` across edge services when reported.
+pub fn mesh_edge_egress_bps(status: &MeshStatus) -> Option<f64> {
+    let mut saw_any = false;
+    let mut total = 0_u64;
+    for service in &status.edge_services {
+        if let Some(bps) = service.current_egress_bps {
+            saw_any = true;
+            total = total.saturating_add(bps);
+        }
+    }
+    saw_any.then_some(total as f64)
+}
+
+/// Merges `topology_links` and `link_observations` into a deduplicated list
+/// sorted by measured RTT ascending (unmeasured links last), capped at 128 links.
+pub fn measured_underlay_links(status: &MeshStatus) -> Vec<NetworkTopologyLink> {
+    let mut merged: BTreeMap<(String, String, String), NetworkTopologyLink> = BTreeMap::new();
+    for link in status
+        .topology_links
+        .iter()
+        .chain(status.link_observations.iter())
+    {
+        if link.from_node_id.is_empty() || link.to_node_id.is_empty() {
+            continue;
+        }
+        let role_key = if link.role.is_empty() {
+            "primary".to_owned()
+        } else {
+            link.role.clone()
+        };
+        let key = (
+            link.from_node_id.clone(),
+            link.to_node_id.clone(),
+            role_key,
+        );
+        match merged.get(&key) {
+            None => {
+                merged.insert(key, link.clone());
+            }
+            Some(prev) => {
+                let replace = (link.effective_rtt_ms().is_some()
+                    && prev.effective_rtt_ms().is_none())
+                    || link.observed_unix_ms > prev.observed_unix_ms
+                    || (link.observed_unix_ms == prev.observed_unix_ms
+                        && link.sample_count > prev.sample_count);
+                if replace {
+                    merged.insert(key, link.clone());
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<NetworkTopologyLink> = merged.into_values().collect();
+    out.sort_by(|a, b| match (a.effective_rtt_ms(), b.effective_rtt_ms()) {
+        (Some(ar), Some(br)) => ar
+            .total_cmp(&br)
+            .then_with(|| a.from_node_id.cmp(&b.from_node_id))
+            .then_with(|| a.to_node_id.cmp(&b.to_node_id)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a
+            .from_node_id
+            .cmp(&b.from_node_id)
+            .then_with(|| a.to_node_id.cmp(&b.to_node_id)),
+    });
+    out.truncate(128);
+    out
+}
+
+/// Computes fleet-wide summary statistics over measured underlay links.
+pub fn summarize_underlay_latency(
+    status: &MeshStatus,
+    links: &[NetworkTopologyLink],
+) -> UnderlayLatencySummary {
+    let mut rtts = Vec::new();
+    let mut jitters = Vec::new();
+    let mut loss_max: Option<f64> = None;
+    let mut total_throughput = 0_u64;
+    let mut saw_throughput = false;
+    let mut regions = BTreeSet::new();
+
+    for link in links {
+        if let Some(rtt) = link.effective_rtt_ms() {
+            rtts.push(rtt);
+        }
+        if let Some(j) = link.jitter_ms.filter(|v| v.is_finite() && *v >= 0.0) {
+            jitters.push(j);
+        }
+        if let Some(loss) = link.loss_percent.filter(|v| v.is_finite() && *v >= 0.0) {
+            loss_max = Some(loss_max.map_or(loss, |p| p.max(loss)));
+        }
+        if let Some(bps) = link.throughput_bps.filter(|&v| v > 0) {
+            saw_throughput = true;
+            total_throughput = total_throughput.saturating_add(bps);
+        }
+        for node_id in [&link.from_node_id, &link.to_node_id] {
+            if let Some(node) = status.nodes.iter().find(|n| &n.node_id == node_id) {
+                if !node.region.is_empty() {
+                    regions.insert(node.region.clone());
+                }
+            }
+        }
+    }
+
+    rtts.sort_by(|a, b| a.total_cmp(b));
+    jitters.sort_by(|a, b| a.total_cmp(b));
+
+    UnderlayLatencySummary {
+        link_count: links.len(),
+        measured_count: rtts.len(),
+        region_count: regions.len(),
+        rtt_p50_ms: percentile_sorted_f64(&rtts, 50),
+        rtt_p95_ms: percentile_sorted_f64(&rtts, 95),
+        rtt_max_ms: rtts.last().copied(),
+        jitter_p50_ms: percentile_sorted_f64(&jitters, 50),
+        jitter_max_ms: jitters.last().copied(),
+        loss_max_percent: loss_max,
+        total_throughput_bps: saw_throughput.then_some(total_throughput),
     }
 }
 
@@ -1221,6 +1742,10 @@ pub fn bounded_edge_streams(status: &MeshStatus) -> Vec<EdgeStream> {
 
 pub fn bounded_nodes(status: &MeshStatus) -> Vec<EdgeNode> {
     status.nodes.iter().take(MAX_NODE_ROWS).cloned().collect()
+}
+
+pub fn bounded_map_nodes(status: &MeshStatus) -> Vec<EdgeNode> {
+    status.nodes.iter().take(MAX_MAP_NODES).cloned().collect()
 }
 
 pub fn bounded_edges(status: &MeshStatus) -> Vec<EdgeService> {
@@ -2237,5 +2762,88 @@ mod tests {
         assert_eq!(feeds[1].height, 576);
         assert_eq!(feeds[2].id, "110");
         assert_eq!(feeds[2].height, 240);
+    }
+
+    #[test]
+    fn observer_discovers_fresh_mesh_video_and_audio_streams_without_contrib() {
+        let edge: MeshStatus = serde_json::from_str(
+            r#"{
+                "nodes": [
+                    {"node_id": "gb-lon-edge-1", "region": "gb-lon"},
+                    {"node_id": "us-east-edge-1", "region": "us-east"},
+                    {"node_id": "ap-northeast-edge-1", "region": "ap-northeast"}
+                ],
+                "edge_services": [
+                    {"node_id": "gb-lon-edge-1", "region": "gb-lon", "current_egress_bps": 42000000},
+                    {"node_id": "us-east-edge-1", "region": "us-east", "current_egress_bps": 18000000}
+                ],
+                "streams": [
+                    {"node_id": "gb-lon-edge-1", "stream_id": 2001, "stream_id_text": "2001", "bitrate_bps": 7840000, "part_target_us": 1000, "last_ingest_age_ms": 50, "stale_threshold_ms": 30000},
+                    {"node_id": "gb-lon-edge-1", "stream_id": 1, "stream_id_text": "1", "bitrate_bps": 18500000, "part_target_us": 250000, "canonical_epoch_activation_delay_us": 120000, "last_ingest_age_ms": 80, "stale_threshold_ms": 30000},
+                    {"node_id": "us-east-edge-1", "stream_id": 1, "stream_id_text": "1", "bitrate_bps": 18200000, "part_target_us": 250000, "canonical_epoch_activation_delay_us": 160000, "last_ingest_age_ms": 90, "stale_threshold_ms": 30000},
+                    {"node_id": "ap-northeast-edge-1", "stream_id": 2, "stream_id_text": "2", "bitrate_bps": 24000000, "part_target_us": 250000, "last_ingest_age_ms": 60, "stale_threshold_ms": 30000},
+                    {"node_id": "gb-lon-edge-1", "stream_id": 999, "stream_id_text": "999", "bitrate_bps": 5000000, "last_ingest_age_ms": 99000, "stale_threshold_ms": 30000},
+                    {"node_id": "new-dist-a", "stream_id": 998, "stream_id_text": "998", "part_target_us": 13122, "last_ingest_age_ms": 0}
+                ],
+                "link_observations": [
+                    {"from_node_id": "us-east-edge-1", "to_node_id": "gb-lon-edge-1", "role": "primary", "state": "healthy", "rtt_ms": 72.5, "jitter_ms": 0.9, "loss_percent": 0.0, "throughput_bps": 25000000, "sample_count": 40, "observed_unix_ms": 2000},
+                    {"from_node_id": "gb-lon-edge-1", "to_node_id": "ap-northeast-edge-1", "role": "warm", "state": "healthy", "rtt_ms": 212.0, "jitter_ms": 2.4, "loss_percent": 0.12, "throughput_bps": 18000000, "sample_count": 25, "observed_unix_ms": 2000}
+                ]
+            }"#,
+        )
+        .expect("parse mesh snapshot");
+
+        let feeds = build_observer_feeds_with_mesh(None, Some(&edge));
+        assert_eq!(feeds.len(), 3, "stale stream 999 and idle placeholder 998 must be excluded");
+        // Video sorted deterministically by numeric stream ID ascending, then micro-part audio
+        assert_eq!(feeds[0].id, "1");
+        assert_eq!(feeds[0].role, "video");
+        assert_eq!(feeds[0].avg_bps, 18_500_000);
+        assert!(feeds[0].label.contains("18.5 Mbps"));
+        assert!(feeds[0].label.contains("2 nodes"));
+
+        assert_eq!(feeds[1].id, "2");
+        assert_eq!(feeds[1].role, "video");
+        assert_eq!(feeds[1].avg_bps, 24_000_000);
+        assert!(feeds[1].label.contains("24.0 Mbps"));
+        assert!(feeds[1].label.contains("1 node"));
+
+        assert_eq!(feeds[2].id, "2001");
+        assert_eq!(feeds[2].role, "audio", "1ms PCM micro-part stream must stay audio even at 7.84 Mbps");
+        assert_eq!(feeds[2].avg_bps, 7_840_000);
+
+        // Throughput fallbacks
+        assert_eq!(
+            mesh_unique_stream_input_bps(&edge),
+            Some((24_000_000 + 18_500_000 + 7_840_000) as f64)
+        );
+        assert_eq!(mesh_edge_egress_bps(&edge), Some(60_000_000.0));
+
+        // Underlay link latency sorting and summary
+        let links = measured_underlay_links(&edge);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].effective_rtt_ms(), Some(72.5));
+        assert_eq!(links[1].effective_rtt_ms(), Some(212.0));
+        let summary = summarize_underlay_latency(&edge, &links);
+        assert_eq!(summary.link_count, 2);
+        assert_eq!(summary.measured_count, 2);
+        assert_eq!(summary.region_count, 3);
+        assert_eq!(summary.rtt_p50_ms, Some(72.5));
+        assert_eq!(summary.rtt_max_ms, Some(212.0));
+        assert_eq!(summary.total_throughput_bps, Some(43_000_000));
+
+        // ObserverSession URL building and display host
+        let session: ObserverSession = serde_json::from_str(
+            r#"{"edge_origin":"https://gb-lon-1.edge.wavey.io:19444","region":"gb-lon","rtt_ms":18,"ticket":"ntl1_abc"}"#,
+        )
+        .expect("parse observer session");
+        assert_eq!(
+            session.display_host().as_deref(),
+            Some("gb-lon-1.edge.wavey.io")
+        );
+        assert_eq!(
+            session.stream_playlist_url("1", "stream.m3u8").as_deref(),
+            Some("https://gb-lon-1.edge.wavey.io:19444/live/1/stream.m3u8?t=ntl1_abc")
+        );
     }
 }

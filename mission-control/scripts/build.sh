@@ -29,14 +29,15 @@ TARGET_DIR=${CARGO_TARGET_DIR:-"${ROOT}/target"}
 WASM="${TARGET_DIR}/wasm32-unknown-unknown/release/needletail-mission-control.wasm"
 
 rm -rf "${DIST}"
-mkdir -p "${DIST}"
-"${WASM_BINDGEN}" "${WASM}" --target web --out-dir "${DIST}" \
+mkdir -p "${DIST}/_mc"
+"${WASM_BINDGEN}" "${WASM}" --target web --out-dir "${DIST}/_mc" \
   --out-name needletail_mission_control
-printf '\nawait __wbg_init();\n' >> "${DIST}/needletail_mission_control.js"
-cp "${ROOT}/src/style.css" "${DIST}/needletail-mission-control.css"
-cp "${ROOT}/assets/world-map.png" "${DIST}/world-map.png"
-cp "${ROOT}/assets/needletail-mark-128.png" "${DIST}/needletail-mark-128.png"
-cp "${ROOT}/assets/needletail-mark-256.png" "${DIST}/needletail-mark-256.png"
-cp "${ROOT}/assets/hls.min.js" "${DIST}/hls.min.js"
-cp "${ROOT}/assets/observer-player.js" "${DIST}/observer-player.js"
+printf '\nawait __wbg_init();\n' >> "${DIST}/_mc/needletail_mission_control.js"
+cp "${ROOT}/src/style.css" "${DIST}/_mc/needletail-mission-control.css"
+cp "${ROOT}/assets/world-map.png" "${DIST}/_mc/world-map.png"
+cp "${ROOT}/assets/needletail-mark-128.png" "${DIST}/_mc/needletail-mark-128.png"
+cp "${ROOT}/assets/needletail-mark-256.png" "${DIST}/_mc/needletail-mark-256.png"
+cp "${ROOT}/assets/hls.min.js" "${DIST}/_mc/hls.min.js"
+cp "${ROOT}/assets/observer-player.js" "${DIST}/_mc/observer-player.js"
+cp "${ROOT}/assets/linode-seal.js" "${DIST}/_mc/linode-seal.js"
 cp "${ROOT}/fallback-index.html" "${DIST}/index.html"

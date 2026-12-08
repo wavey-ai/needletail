@@ -37,17 +37,78 @@
     }
   }
 
+  function basePlaylistUrl(u) {
+    if (!u) return "";
+    const q = u.indexOf("?");
+    return q >= 0 ? u.slice(0, q) : u;
+  }
+
+  function makeHlsConfig() {
+    return {
+      lowLatencyMode: true,
+      preferManagedMediaSource: true,
+      liveDurationInfinity: true,
+      backBufferLength: 6,
+      liveSyncDurationCount: 2,
+      liveMaxLatencyDurationCount: 5,
+      maxLiveSyncPlaybackRate: 1.15,
+      nudgeOffset: 0.15,
+      nudgeMaxRetry: 10,
+      enableWorker: true,
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 6000,
+          maxLoadTimeMs: 10000,
+          timeoutRetry: { maxNumRetry: 100, retryDelayMs: 500, maxRetryDelayMs: 2000 },
+          errorRetry: { maxNumRetry: 100, retryDelayMs: 500, maxRetryDelayMs: 2000 },
+        },
+      },
+      playlistLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 6000,
+          maxLoadTimeMs: 10000,
+          timeoutRetry: { maxNumRetry: 100, retryDelayMs: 400, maxRetryDelayMs: 2000 },
+          errorRetry: { maxNumRetry: 100, retryDelayMs: 400, maxRetryDelayMs: 2000 },
+        },
+      },
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 6000,
+          maxLoadTimeMs: 10000,
+          timeoutRetry: { maxNumRetry: 100, retryDelayMs: 300, maxRetryDelayMs: 1500 },
+          errorRetry: { maxNumRetry: 100, retryDelayMs: 300, maxRetryDelayMs: 1500 },
+        },
+      },
+    };
+  }
+
   function attachPlayer(key, videoId, url, engine) {
-    const prev = players.get(key);
-    if (prev && prev.url === url && prev.engine === engine && prev.video === document.getElementById(videoId)) {
-      return;
-    }
-    destroyEntry(prev);
     const video = document.getElementById(videoId);
     if (!video) {
-      players.delete(key);
+      const prev = players.get(key);
+      if (prev) {
+        destroyEntry(prev);
+        players.delete(key);
+      }
       return;
     }
+    const prev = players.get(key);
+    if (prev && prev.video === video && prev.engine === engine) {
+      if (prev.url === url) {
+        if (!pausedAll && video.paused) video.play().catch(() => {});
+        return;
+      }
+      // Seamless ticket refresh on the same stream URL without tearing down <video>.
+      if (prev.hls && basePlaylistUrl(prev.url) === basePlaylistUrl(url)) {
+        prev.url = url;
+        try {
+          prev.hls.loadSource(url);
+          prev.hls.startLoad();
+        } catch {}
+        return;
+      }
+    }
+    destroyEntry(prev);
     video.disableRemotePlayback = true;
     const entry = {
       key,
@@ -73,11 +134,11 @@
         const code = video.error ? `media error ${video.error.code}` : "native error";
         entry.status = "reconnecting";
         entry.error = code;
-        clientLog(`[native ${key}] ${code} url=${url}`);
+        clientLog(`[native ${key}] ${code} url=${basePlaylistUrl(url)}`);
         if (entry.retryTimer) clearTimeout(entry.retryTimer);
         entry.retryTimer = setTimeout(() => {
           if (players.get(key) !== entry) return;
-          const bust = `${url}${url.includes("?") ? "&" : "?"}_r=${Date.now()}`;
+          const bust = `${entry.url}${entry.url.includes("?") ? "&" : "?"}_r=${Date.now()}`;
           video.src = bust;
           video.load();
           if (!pausedAll) video.play().catch(() => {});
@@ -91,21 +152,13 @@
     }
 
     const Hls = window.Hls;
-    const hls = new Hls({
-      lowLatencyMode: true,
-      preferManagedMediaSource: true,
-      liveDurationInfinity: true,
-      backBufferLength: 6,
-      liveSyncDurationCount: 1,
-      liveMaxLatencyDurationCount: 3,
-      maxLiveSyncPlaybackRate: 1.5,
-      enableWorker: true,
-      manifestLoadingMaxRetry: 100,
-      manifestLoadingRetryDelay: 500,
-      fragLoadingMaxRetry: 100,
-      fragLoadingRetryDelay: 300,
-    });
+    const hls = new Hls(makeHlsConfig());
     entry.hls = hls;
+    entry.onPlay = () => {
+      entry.status = "playing";
+      entry.error = null;
+    };
+    video.addEventListener("playing", entry.onPlay);
     hls.loadSource(url);
     hls.attachMedia(video);
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -119,6 +172,10 @@
       entry.status = "reconnecting";
       entry.error = detail;
       clientLog(`[hls ${key}] fatal ${detail}`);
+      if (entry.retryTimer) {
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+      }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
         try { hls.recoverMediaError(); } catch {}
       } else if (
@@ -135,7 +192,7 @@
         entry.retryTimer = setTimeout(() => {
           if (players.get(key) !== entry) return;
           try {
-            hls.loadSource(url);
+            hls.loadSource(entry.url);
             hls.startLoad();
           } catch {}
         }, 700);
@@ -155,8 +212,10 @@
     }
     specs.forEach((spec, idx) => {
       const key = String(spec.id);
+      const video = document.getElementById(spec.videoId);
       const existing = players.get(key);
-      if (existing && existing.url === spec.url && existing.engine === engine) {
+      if (existing && existing.video === video && existing.url === spec.url && existing.engine === engine) {
+        if (video && !pausedAll && video.paused) video.play().catch(() => {});
         return;
       }
       setTimeout(() => {
@@ -199,19 +258,18 @@
       return;
     }
     const Hls = window.Hls;
-    const hls = new Hls({
-      lowLatencyMode: true,
-      preferManagedMediaSource: true,
-      liveDurationInfinity: true,
-      backBufferLength: 6,
-      maxLiveSyncPlaybackRate: 1.5,
-      enableWorker: true,
-    });
+    const hls = new Hls(makeHlsConfig());
     entry.hls = hls;
+    entry.onPlay = () => {
+      entry.status = "playing";
+      entry.error = null;
+    };
+    video.addEventListener("playing", entry.onPlay);
     hls.loadSource(url);
     hls.attachMedia(video);
     hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
       entry.status = "playing";
+      entry.error = null;
       entry.levels = (data.levels || []).map((lvl, idx) => ({
         index: idx,
         width: lvl.width || 0,
@@ -224,13 +282,17 @@
       if (!data.fatal) return;
       entry.status = "reconnecting";
       entry.error = `${data.type}:${data.details}`;
+      if (entry.retryTimer) {
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+      }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
         try { hls.recoverMediaError(); } catch {}
       } else {
         entry.retryTimer = setTimeout(() => {
           if (abrPlayer !== entry) return;
           try {
-            hls.loadSource(url);
+            hls.loadSource(entry.url);
             hls.startLoad();
           } catch {}
         }, 700);

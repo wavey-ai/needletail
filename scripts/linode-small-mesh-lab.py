@@ -2565,13 +2565,26 @@ def watchdog_unit(run_id: str) -> str:
     return f"needletail-watchdog-{run_id}.service"
 
 
-def watchdog_unit_text(state_path: pathlib.Path, run_id: str, deadline: int) -> str:
+def watchdog_runtime_env_file(run_id: str) -> pathlib.Path:
+    """RAM-only (tmpfs) EnvironmentFile for a managed customer token when no
+    persistent NEEDLETAIL_LINODE_TOKEN_FILE exists on disk."""
+    runtime_dir = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    return runtime_dir / f"needletail-watchdog-{run_id}.env"
+
+
+def watchdog_unit_text(
+    state_path: pathlib.Path,
+    run_id: str,
+    deadline: int,
+    env_file: pathlib.Path | None = None,
+) -> str:
     """The watchdog's user unit: this tool's `watchdog --foreground` for the
     lab's state file, started again whenever it ends (Restart=always) and
-    at boot (enabled; the user lingers). It names the token file, the
-    ledger and the run archive's root that the arming shell used, never the
-    token, and passes on the shell's ssh agent and lab key (the collect
-    reaches the nodes by ssh)."""
+    at boot (enabled; the user lingers). It names the token file (or a 0600
+    tmpfs EnvironmentFile for a managed customer connection), the ledger and
+    the run archive's root that the arming shell used, never the token, and
+    passes on the shell's ssh agent and lab key (the collect reaches the
+    nodes by ssh)."""
     def word(text) -> str:
         # One quoted word of a unit file, with systemd's specifier
         # character doubled.
@@ -2591,6 +2604,7 @@ def watchdog_unit_text(state_path: pathlib.Path, run_id: str, deadline: int) -> 
         "Environment=" + word(f"NEEDLETAIL_LINODE_TOKEN_FILE={TOKEN_FILE.resolve()}"),
         "Environment=" + word(f"NEEDLETAIL_LINODE_LEDGER={LEDGER.resolve()}"),
         "Environment=" + word(f"NEEDLETAIL_DATA_ROOT={run_archive.data_root()}"),
+        *(["EnvironmentFile=" + word(env_file.resolve())] if env_file is not None else []),
         *("Environment=" + word(f"{name}={os.environ[name]}")
           for name in ("SSH_AUTH_SOCK", "NEEDLETAIL_LINODE_SSH_KEY") if os.environ.get(name)),
         "Restart=always",
@@ -2604,11 +2618,13 @@ def watchdog_unit_text(state_path: pathlib.Path, run_id: str, deadline: int) -> 
 
 def watchdog_host_problems() -> list[str]:
     """Why this host cannot keep a watchdog unit: the unit reads the token
-    from the token file (a token in this shell's environment never reaches
-    it, and is never written into it), and it returns after a reboot and
-    outlives the operator's session only when the user lingers."""
+    from the token file, or from a 0600 tmpfs EnvironmentFile in
+    XDG_RUNTIME_DIR when a managed agent supplies LINODE_TOKEN in memory,
+    and it returns after a reboot and outlives the operator's session only
+    when the user lingers."""
     problems = []
-    if not TOKEN_FILE.is_file():
+    has_env_token = bool(os.environ.get("LINODE_TOKEN", "").strip()) and watchdog_runtime_env_file("check").parent.is_dir()
+    if not TOKEN_FILE.is_file() and not has_env_token:
         problems.append(f"the watchdog unit reads the Linode token from {TOKEN_FILE} "
                         "(NEEDLETAIL_LINODE_TOKEN_FILE), which is missing: it could delete "
                         "nothing")
@@ -2638,8 +2654,19 @@ def watchdog_arm(state_path: pathlib.Path, state: dict, deadline: int) -> None:
         sys.exit("watchdog: " + "; ".join(problems))
     change_state(state_path, state,
                  lambda current: current.update(watchdog_deadline_unix=int(deadline)))
+    env_file: pathlib.Path | None = None
+    if not TOKEN_FILE.is_file():
+        env_token = os.environ.get("LINODE_TOKEN", "").strip()
+        if env_token:
+            env_file = watchdog_runtime_env_file(run_id)
+            fd = os.open(str(env_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, f"LINODE_TOKEN={env_token}\n".encode("utf-8"))
+            finally:
+                os.close(fd)
     WATCHDOG_UNIT_DIR.mkdir(parents=True, exist_ok=True)
-    (WATCHDOG_UNIT_DIR / unit).write_text(watchdog_unit_text(state_path, run_id, int(deadline)))
+    (WATCHDOG_UNIT_DIR / unit).write_text(watchdog_unit_text(state_path, run_id, int(deadline), env_file=env_file))
     for verb in (["daemon-reload"], ["enable", unit], ["restart", unit]):
         result = run_user(["systemctl", "--user", *verb])
         if result.returncode != 0:
@@ -2656,6 +2683,7 @@ def watchdog_disarm(run_id: str) -> None:
     unit = watchdog_unit(run_id)
     run_user(["systemctl", "--user", "disable", unit])
     (WATCHDOG_UNIT_DIR / unit).unlink(missing_ok=True)
+    watchdog_runtime_env_file(run_id).unlink(missing_ok=True)
     run_user(["systemctl", "--user", "daemon-reload"])
     run_user(["systemctl", "--user", "stop", unit])
 
