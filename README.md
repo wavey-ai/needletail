@@ -435,116 +435,101 @@ Operators can inspect the same state that controls route and admission decisions
 
 ### Needletail Operations live UI
 
-These screenshots were captured on July 30, 2026 from the live ten-node GCP
-and Azure qualification deployment while one 3840×2160 H.264/AAC stream was
-being contributed over the optional SRT listener. They are point-in-time
-operator views, not production-SLA evidence.
+These December 8, 2026 captures show a live qualification run on 22 dedicated-CPU
+Linode nodes in seven regions (`us-east`, `us-ord`, `gb-lon`, `ap-northeast`,
+`ap-south`, `ap-southeast`, `ap-west`). Broadcast sources in London and Chicago
+supplied **18 simultaneous streams** to the mesh contributor in Newark. The
+streams included two 3840×2160 H.264/AAC feeds and 16 tracks of 48 kHz Opus.
 
-The global telemetry strip identifies the elected collector, Raft term and
-fencing generation, quorum, lease, and fleet freshness. In this capture every
-node agreed on `relay-secondary-japan` at term/generation `354`, the quorum was
-`3/3`, and all ten sources were current. The UI continues to show missing
-service data as unavailable or not reported; a fresh global snapshot does not
-turn an unreported route, role, or measurement into a healthy value.
+The captures show the dashboard at specific moments during the run. The
+WireGuard management-plane collector reports fleet telemetry, and the
+collector quorum is marked `unreported` in the dashboard.
 
-#### Overview
+#### Overview and global network map
 
-![Needletail Operations overview](docs/release/screenshots/2026-07-30/operations/operations-overview.png)
+![Needletail Operations overview and global network map](docs/release/screenshots/2026-12-08/operations/operations-overview.png)
 
-Overview is the first diagnosis page. It combines global collector health,
-actionable alerts, route-assignment readiness, sender/receiver deadline state,
-five-second throughput deltas, and the current contributor-to-edge media flow.
-Here the media path is active with substantial deadline headroom and all ten
-snapshots current. It also makes two problems explicit: two active alerts need
-review, and canonical delivery-topology assignment is not reported.
+Overview maps all **22 nodes** and **38 primary and warm-repair links** across
+North America, Europe, Asia, and Australia (`2 video · 38.3 Mbps`,
+`Snapshot live · 1.5 s ago`). Clicking any regional cluster opens per-node
+coordinates, active stream count, egress capacity, storage usage, and measured
+connected-hop RTTs (here `chi-dist-a` in Chicago showing `0.3 ms` local and
+`39.1 ms` / `64.5 ms` primary/repair hops to New York).
 
-#### Network map
+#### Cloud control and regional power
 
-![Needletail Operations network map](docs/release/screenshots/2026-07-30/operations/operations-network.png)
+![Needletail Operations cloud overview and regional power](docs/release/screenshots/2026-12-08/operations/operations-deploy.png)
 
-Network map places the ten reported nodes and sixteen configured links on the
-world map. Primary and warm-secondary lanes use separate state colours, and
-selecting a node opens its location, role, stream, capacity, and snapshot
-details. The selected Azure Japan relay is the elected Operations collector;
-the table below the map is the exact link inventory rather than links inferred
-by the browser.
+Cloud control shows the running `transatlantic` fleet at **$1.566 per hour**
+with one agent online. The map offers filters for Newark, Chicago, and London.
+Newark is marked as the mesh origin. The six other regions show sleep controls.
 
 #### Streams
 
-![Needletail Operations streams](docs/release/screenshots/2026-07-30/operations/operations-streams.png)
+![Needletail Operations streams](docs/release/screenshots/2026-12-08/operations/operations-streams.png)
 
-Streams compares the contributor commit watermark with fleet playback
-availability. The capture shows one contributor publication, nine active
-delivery copies, one common source epoch, zero retained gaps, and current edge
-rows with zero object lag. The contributor is at object `36859`; the fleet-wide
-contiguous floor is `36856` while the freshest edge head is `36857`. That small
-difference is normal in a live distributed snapshot and is not a publication
-gap. Epoch activation says `not measured` because the already-running mesh
-services did not retain that historical measurement.
+Streams shows **18 contributor streams**, **32 active delivery streams**, and
+**0 known edge gaps** at capture time. The inventory shows UK 4K stream `3002`
+at `7.46 Mbps`, US 4K stream `3004` at `8.99 Mbps`, and the audio series
+`3005`–`3020`. The visible audio rows last emitted 2–6 ms earlier, and the two
+video rows last emitted 49–52 ms earlier. The contributor commit watermark is
+unreported in this view.
 
 #### Contributor ingest
 
-![Needletail Operations contributor ingest](docs/release/screenshots/2026-07-30/operations/operations-ingest.png)
+![Needletail Operations contributor ingest](docs/release/screenshots/2026-12-08/operations/operations-ingest.png)
 
-Contributor ingest separates configured listeners from active sessions. RIST,
-SRT, and RTMP are listening, while this particular qualification stream is the
-single active SRT session. The summary and session table show input volume,
-MPEG-TS units, fMP4 output, codec routing, last activity, and errors. A listener
-with no active session remains visible as listening rather than being presented
-as traffic.
+Contributor ingest shows one active mesh contributor (`contrib-new` in Newark)
+and `38.68 Mbit/s` of combined fMP4 output across 18 active streams. The
+listener and session tables are awaiting direct `/api/status` telemetry.
 
-#### Nodes and edges
+#### RIST / SRT Observer (live multiview)
 
-![Needletail Operations nodes and edges](docs/release/screenshots/2026-07-30/operations/operations-nodes.png)
+![Needletail Operations RIST/SRT Observer live dual-4K multiview](docs/release/screenshots/2026-12-08/operations/operations-observer.png)
 
-Nodes and edges is the fleet inventory and capacity page. It shows ten fresh
-nodes, nine contributor-origin delivery streams, no active readers during the
-capture, and enabled control dispatch. Each row keeps provider, region, role,
-service state, storage, and egress capacity separate. Red or pending cells in
-this view are missing or unavailable role/service telemetry; they are not
-overridden by the healthy `10/10` collector snapshot count.
+Observer decodes both 3840×2160 broadcasts (`3002` UK and `3004` US) in the
+browser from the London edge at 22 ms RTT. The capture shows **0 dropped
+frames** and HLS.js latency readings of **1,258 ms** and **1,412 ms**.
 
-#### Routes
+#### Routes and Relay RaptorQ counters
 
-Routes is the route-assignment drill-down. It shows the canonical delivery
-class, topology generation, installed state, primary and warm-secondary parent
-lanes, path observations, and the bounded route inventory. No Routes screenshot
-was included in this July 30 capture set. With the snapshot shown above, the
-page correctly keeps the delivery assignment pending while still exposing the
-configured relay-fabric links on Network map.
+![Needletail Operations routes and RaptorQ counters](docs/release/screenshots/2026-12-08/operations/operations-routes.png)
 
-#### Performance
+Routes shows controller assignments as pending in this capture. Node-level
+relay sessions and RaptorQ counters remain visible. The Chicago distributor
+`chi-dist-a` shows established sessions with 12.3 million source symbols and
+about 522,000 repair symbols received.
 
-![Needletail Operations performance](docs/release/screenshots/2026-07-30/operations/operations-performance.png)
+#### Performance and measured underlay
 
-Performance keeps live counter deltas above the lower-level RelaySession and
-RaptorQ data. The screenshot shows current ingest and relay bit rates, decoded
-objects per second, source and repair symbol totals, repair overhead, lane
-success, deadline outcomes, recovery counters, and bounded latency summaries.
-Zero playback delivery reflects the absence of active readers at that instant.
-Pending failover timings mean no matching failover transition had been
-exercised in the retained runtime state.
+![Needletail Operations performance](docs/release/screenshots/2026-12-08/operations/operations-performance.png)
+
+Performance graphs five-second monotonic deltas — **`39.87 Mbit/s`**
+contribution input, **`322.21 Mbit/s`** mesh relay output (`730.89 Mbit/s`
+peak), and **`29,531` decoded objects/s** (`61,715/s` peak) — above the live
+inter-region measured underlay table covering **40 links across 7 regions**
+(`61.3 ms` global RTT P50 / `248.0 ms` max, `0.56 ms` P50 jitter, and
+`711.00 Mbps` measured link throughput).
 
 #### Alerts and activity
 
-![Needletail Operations alerts and activity](docs/release/screenshots/2026-07-30/operations/operations-activity.png)
+![Needletail Operations alerts and activity](docs/release/screenshots/2026-12-08/operations/operations-activity.png)
 
-Alerts and activity separates current operator work from recent bounded events.
-The capture has two actionable alerts: elevated Osaka relay processing P95 and
-MPEG-TS input damage. The activity column provides the corresponding event
-sequence—input slots and fMP4 publications—with ages and occurrence counts, so
-an operator can correlate an alert with current media progress.
+Alerts and activity separates active operator alerts from the correlated
+delivery event timeline, surfacing real anomalies (such as elevated processing
+P95 on `tok-dist-b` or transient telemetry peer reconnects) alongside occurrence
+counts and ages.
 
-#### Live playback check
+#### Live Disco directory and 4K playback
 
-![Needletail live 4K player](docs/release/screenshots/2026-07-30/player/live-4k.png)
+![Wavey Disco live directory](docs/release/screenshots/2026-12-08/player/disco-live.png)
 
-The viewer is a separate delivery surface, not an Operations page. This capture
-confirms the same stream playing as 4K H.264/AAC from the London edge with
-HLS.js selected. It reports a roughly one-second stable live latency, the
-measured delay and target, current edge, picture format, and live-edge control.
-The player screenshot demonstrates playback during this run; it does not by
-itself qualify long-duration continuity.
+![Wavey Theatre live 4K player](docs/release/screenshots/2026-12-08/player/live-4k.png)
+
+Disco lists 2 video and 16 audio streams and displays the London edge RTT at
+40 ms. The Wavey Theatre capture shows the UK broadcast of *Never* playing
+live in 4K in `Custom` WebCodecs mode. The player reports **386 ms live
+latency** and a **30 s** retained window.
 
 The `needletail` Rust binary supervises local development and qualification only.
 Production deployments use a durable controller, host node agents, and supervised native services.
