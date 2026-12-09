@@ -16,6 +16,33 @@ It then sends canonical media objects through an adaptive dual-parent DAG and re
 Needletail provides fast, standards-compliant LL-HLS for supported native media.
 These streams work in supported native HLS players without HLS.js.
 
+## December 8 global mesh benchmark
+
+A 60-minute LL-HLS qualification run tracked 28 streams on seven dedicated Linode
+playback edges in Newark, Chicago, London, Tokyo, Singapore, Sydney, and Mumbai.
+The 196 probe sessions observed **88,913,084 parts** with **629 sequence misses**,
+zero HTTP errors, and zero probe exceptions. Video probes downloaded a sample
+of the observed payloads.
+
+| Media | Stream and edge sessions | Parts observed | Missing parts | Stall flags |
+| --- | ---: | ---: | ---: | ---: |
+| Two direct 4K broadcasts | 14 | 1,384,394 | **0** | **0** |
+| Ten Quadra video renditions | 70 | 6,921,570 | 605 | **0** |
+| Sixteen 5 ms Opus tracks | 112 | 80,607,120 | 24 | 70 |
+
+Direct 4K mesh P99 ranged from **5.85 to 123.83 ms** across the 14 sessions.
+The live browser playback measurements are in the
+[Operations captures](#needletail-operations-live-ui).
+
+In a separate load ramp, Chicago, London, and Tokyo each handled 500 concurrent
+synthetic HTTP clients for about 60 seconds. The top step reached **1,500
+clients and 647.33 Mbit/s combined**. Request P99 ranged from **0.84 to 1.98 s**
+across the three edges. All three load steps completed **604,169 successful
+requests** with zero request errors or exceptions. The concurrent playback
+canary logged three missing parts and zero stall flags.
+
+[December 8 run evidence and measurement definitions](docs/real-world-tests/evidence/20261208-wvzk78z1k4.json)
+
 ## Measured transport and codec latency
 
 RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fixed **4×–6× RTT** playout buffers (~300 ms transatlantic, **1.0–1.5 s** London → Sydney). Needletail uses **SRT/RIST only at the local ingest edge** and runs **RaptorQ FEC + whole-part ARQ fallback** across the mesh: random loss repairs in-flight in **12–25 ms** at any RTT, while bursts and outages fall back to ARQ with **0% frames lost** at **9.5% wire overhead** (vs 8.7% RIST / 38.9% SRT-FEC).
@@ -29,12 +56,6 @@ RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fix
 <p align="center">
   <a href="docs/performance/codec-and-transport-latencies.md">
     <img src="docs/performance/charts/unreliable-network-loss-recovery.svg" alt="Simulated Unreliable Network Loss and Recovery: RaptorQ + ARQ vs RIST and SRT" width="880">
-  </a>
-</p>
-
-<p align="center">
-  <a href="docs/performance/codec-and-transport-latencies.md">
-    <img src="docs/performance/charts/codec-audio-end-to-end-latency.svg" alt="Needletail Audio Codec and Delivery Lane Latency (p50 / p99)" width="880">
   </a>
 </p>
 
@@ -98,62 +119,6 @@ New sessions move to healthy same-region edges, and recovered capacity returns a
 - Horizontal distributor and edge tiers keep source fanout constant as demand grows.
 - Standard HLS variants move new sessions between healthy playback edges.
 - Session-aware admission keeps active playback stable during an edge-capacity alarm.
-
-## Measured global multitrack performance
-
-The July 28, 2026, test used ten Needletail nodes across GCP and Azure.
-It sent eight independent stereo tracks from London for 600 seconds.
-Each lossless FLAC stream also included an Opus companion stream.
-Five playback edges measured UDP with FEC and FLAC LL-HLS from the same source clock.
-
-The source emitted 960,000 encoded track packets with zero send errors.
-It also reported zero dropped frames.
-Source process capacity P99 was 4.44 percent of the 16-vCPU host.
-The contributor completed all 1,920,000 expected audio groups and recovered seven lost source fragments.
-
-The UDP lane delivered 4,799,996 of 4,800,000 measured edge-track epochs.
-Four tracks missed one shared 5 ms epoch at the Tokyo edge.
-The measured UDP loss was 0.000083 percent.
-All other UDP edge-track lanes were complete.
-
-For the UDP lane alone, this is acceptable loss.
-UDP with FEC trades absolute delivery for bounded latency.
-More mesh-to-edge recovery symbols could reduce the remaining loss probability.
-No UDP or FEC setting can guarantee delivery.
-An acknowledged FLAC repair path must fill an omission before final rendering.
-Needletail does not claim lossless rendered output until that recovery gate passes.
-
-| Edge | UDP P50 range | UDP P99 range | FLAC LL-HLS P50 range | FLAC LL-HLS P99 range |
-| --- | ---: | ---: | ---: | ---: |
-| Tokyo | 137.279-138.600 ms | 184.654-186.796 ms | 142.381-172.071 ms | 183.740-219.819 ms |
-| Azure Australia | 185.383-186.604 ms | 230.584-232.631 ms | 190.776-219.769 ms | 231.140-274.841 ms |
-| Sydney | 197.246-198.567 ms | 244.837-247.089 ms | 202.772-232.262 ms | 244.337-281.712 ms |
-| Azure Japan | 235.797-237.062 ms | 281.725-283.864 ms | 241.948-270.930 ms | 283.231-319.623 ms |
-| London | 246.005-247.352 ms | 293.785-295.921 ms | 251.308-280.948 ms | 293.052-326.113 ms |
-
-![UDP and FLAC LL-HLS latency over time](docs/performance/charts/2026-07-28-global-flac-latency.svg)
-
-The chart uses ten-second medians.
-Each input point is a one-second P99 value for one track.
-The LL-HLS values measure delivery after the final sample in each part.
-They exclude the 250 ms part duration for a fair mesh delivery comparison.
-Playback latency also includes media accumulation and the player buffer.
-The UDP result includes the one unrecovered Tokyo epoch at source second 385.
-
-![Global GCP and Azure qualification mesh](docs/performance/charts/2026-07-28-global-mesh.svg)
-
-The strict combined result is `FAIL`.
-The UDP gate required zero loss.
-The FLAC LL-HLS probes missed 14 final-window parts across nine of 40 lanes.
-They also recorded 87 deadline misses during the first three seconds.
-Complete LL-HLS lanes contained two source-start discontinuity markers.
-
-The run found no sustained overload, queue drop, kernel socket drop, or corrupt Opus packet.
-It supports claims about demonstrated topology, latency, recovery, and source capacity.
-It does not support a production SLA or a zero-loss rendered-audio claim.
-
-Read the [detailed test record](docs/real-world-tests/2026-07-28-global-multitrack-audio.md).
-Use the [machine-readable evidence](docs/real-world-tests/evidence/20260728T113000Z-linode16-8track-recovery20-combined.json) for exact totals and limits.
 
 ## End-to-end architecture
 
@@ -541,7 +506,7 @@ Production deployments use a durable controller, host node agents, and supervise
 - [Contributor origin boundary](docs/contributor-origin-boundary.md)
 - [Audio delivery lanes](docs/audio-delivery-lanes.md)
 - [Operations telemetry](docs/operations-telemetry-transport.md)
-- [Global multitrack test record](docs/real-world-tests/2026-07-28-global-multitrack-audio.md)
+- [December 8 global mesh benchmark](#december-8-global-mesh-benchmark)
 - [Direct 4K transport benchmark for RIST, SRT, and RaptorQ](docs/real-world-tests/evidence/2026-11-24-transport-comparison/README.md)
 - [Real-world evidence](docs/real-world-tests/README.md)
 

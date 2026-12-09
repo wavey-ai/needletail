@@ -1,0 +1,339 @@
+{
+  "schema": "needletail.global-mesh-qualification.v1",
+  "date_utc": "2026-12-08",
+  "run_id": "wvzk78z1k4",
+  "provider": "Akamai Linode",
+  "playback_edges": [
+    "Newark",
+    "Chicago",
+    "London",
+    "Tokyo",
+    "Singapore",
+    "Sydney",
+    "Mumbai"
+  ],
+  "source_regions": [
+    "London",
+    "Chicago"
+  ],
+  "stability": {
+    "probe_duration_s_range": [
+      3600.4,
+      3600.9
+    ],
+    "distinct_streams": 28,
+    "totals": {
+      "probe_sessions": 196,
+      "parts_seen": 88913084,
+      "parts_fetched": 81132484,
+      "missing_parts": 629,
+      "stalls": 70,
+      "http_errors": 0,
+      "exceptions": 0,
+      "bytes_fetched": 22767792471,
+      "zero_missing_sessions": 140,
+      "zero_missing_and_zero_stall_sessions": 106,
+      "stall_flags_on_zero_missing_sessions": 62
+    },
+    "by_media": {
+      "direct_4k": {
+        "distinct_streams": 2,
+        "probe_sessions": 14,
+        "parts_seen": 1384394,
+        "parts_fetched": 87856,
+        "missing_parts": 0,
+        "stalls": 0,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3321505749,
+        "zero_missing_sessions": 14,
+        "zero_missing_and_zero_stall_sessions": 14,
+        "stall_flags_on_zero_missing_sessions": 0,
+        "mesh_ms": {
+          "median_of_session_p50s": 76.45,
+          "session_p99_min": 5.85,
+          "session_p99_max": 123.83
+        }
+      },
+      "quadra_abr": {
+        "distinct_streams": 10,
+        "probe_sessions": 70,
+        "parts_seen": 6921570,
+        "parts_fetched": 437508,
+        "missing_parts": 605,
+        "stalls": 0,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 5259433602,
+        "zero_missing_sessions": 34,
+        "zero_missing_and_zero_stall_sessions": 34,
+        "stall_flags_on_zero_missing_sessions": 0,
+        "mesh_ms": {
+          "median_of_session_p50s": 96.05,
+          "session_p99_min": 15.67,
+          "session_p99_max": 168.5
+        }
+      },
+      "opus_5ms": {
+        "distinct_streams": 16,
+        "probe_sessions": 112,
+        "parts_seen": 80607120,
+        "parts_fetched": 80607120,
+        "missing_parts": 24,
+        "stalls": 70,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 14186853120,
+        "zero_missing_sessions": 92,
+        "zero_missing_and_zero_stall_sessions": 58,
+        "stall_flags_on_zero_missing_sessions": 62
+      }
+    },
+    "by_edge": {
+      "Newark": {
+        "probe_sessions": 28,
+        "parts_seen": 12700719,
+        "parts_fetched": 11599553,
+        "missing_parts": 88,
+        "stalls": 1,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3433095003,
+        "zero_missing_sessions": 21,
+        "zero_missing_and_zero_stall_sessions": 20,
+        "stall_flags_on_zero_missing_sessions": 1
+      },
+      "Chicago": {
+        "probe_sessions": 28,
+        "parts_seen": 12701216,
+        "parts_fetched": 11599923,
+        "missing_parts": 97,
+        "stalls": 9,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3414805226,
+        "zero_missing_sessions": 16,
+        "zero_missing_and_zero_stall_sessions": 12,
+        "stall_flags_on_zero_missing_sessions": 8
+      },
+      "London": {
+        "probe_sessions": 28,
+        "parts_seen": 12702653,
+        "parts_fetched": 11601507,
+        "missing_parts": 92,
+        "stalls": 17,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3420056700,
+        "zero_missing_sessions": 17,
+        "zero_missing_and_zero_stall_sessions": 9,
+        "stall_flags_on_zero_missing_sessions": 11
+      },
+      "Tokyo": {
+        "probe_sessions": 28,
+        "parts_seen": 12703145,
+        "parts_fetched": 11601811,
+        "missing_parts": 94,
+        "stalls": 6,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3408504440,
+        "zero_missing_sessions": 17,
+        "zero_missing_and_zero_stall_sessions": 12,
+        "stall_flags_on_zero_missing_sessions": 5
+      },
+      "Singapore": {
+        "probe_sessions": 28,
+        "parts_seen": 12701204,
+        "parts_fetched": 11581478,
+        "missing_parts": 86,
+        "stalls": 0,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3115031726,
+        "zero_missing_sessions": 23,
+        "zero_missing_and_zero_stall_sessions": 23,
+        "stall_flags_on_zero_missing_sessions": 0
+      },
+      "Sydney": {
+        "probe_sessions": 28,
+        "parts_seen": 12702302,
+        "parts_fetched": 11576070,
+        "missing_parts": 86,
+        "stalls": 35,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 3011347442,
+        "zero_missing_sessions": 23,
+        "zero_missing_and_zero_stall_sessions": 9,
+        "stall_flags_on_zero_missing_sessions": 35
+      },
+      "Mumbai": {
+        "probe_sessions": 28,
+        "parts_seen": 12701845,
+        "parts_fetched": 11572142,
+        "missing_parts": 86,
+        "stalls": 2,
+        "http_errors": 0,
+        "exceptions": 0,
+        "bytes_fetched": 2964951934,
+        "zero_missing_sessions": 23,
+        "zero_missing_and_zero_stall_sessions": 21,
+        "stall_flags_on_zero_missing_sessions": 2
+      }
+    }
+  },
+  "http_load_ramp": {
+    "total_requests_ok": 604169,
+    "total_requests_err": 0,
+    "total_exceptions": 0,
+    "steps": [
+      {
+        "concurrent_http_clients_per_edge": 100,
+        "total_concurrent_http_clients": 300,
+        "requests_ok": 74498,
+        "requests_err": 0,
+        "exceptions": 0,
+        "aggregate_throughput_mbps": 141.49,
+        "by_edge": [
+          {
+            "edge": "Chicago",
+            "duration_s": 60.2,
+            "requests_ok": 24763,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 411.1,
+            "throughput_mbps": 47.21,
+            "p99_ms": 10.51
+          },
+          {
+            "edge": "London",
+            "duration_s": 60.2,
+            "requests_ok": 24834,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 412.3,
+            "throughput_mbps": 48.04,
+            "p99_ms": 10.31
+          },
+          {
+            "edge": "Tokyo",
+            "duration_s": 60.2,
+            "requests_ok": 24901,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 413.4,
+            "throughput_mbps": 46.24,
+            "p99_ms": 12.16
+          }
+        ]
+      },
+      {
+        "concurrent_http_clients_per_edge": 250,
+        "total_concurrent_http_clients": 750,
+        "requests_ok": 184734,
+        "requests_err": 0,
+        "exceptions": 0,
+        "aggregate_throughput_mbps": 356.15,
+        "by_edge": [
+          {
+            "edge": "Chicago",
+            "duration_s": 60.3,
+            "requests_ok": 61442,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 1019.7,
+            "throughput_mbps": 118.96,
+            "p99_ms": 402.36
+          },
+          {
+            "edge": "London",
+            "duration_s": 60.2,
+            "requests_ok": 61477,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 1020.4,
+            "throughput_mbps": 120.75,
+            "p99_ms": 125.39
+          },
+          {
+            "edge": "Tokyo",
+            "duration_s": 60.3,
+            "requests_ok": 61815,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 1025.9,
+            "throughput_mbps": 116.44,
+            "p99_ms": 120.75
+          }
+        ]
+      },
+      {
+        "concurrent_http_clients_per_edge": 500,
+        "total_concurrent_http_clients": 1500,
+        "requests_ok": 344937,
+        "requests_err": 0,
+        "exceptions": 0,
+        "aggregate_throughput_mbps": 647.33,
+        "by_edge": [
+          {
+            "edge": "Chicago",
+            "duration_s": 60.3,
+            "requests_ok": 121350,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 2014.0,
+            "throughput_mbps": 220.92,
+            "p99_ms": 836.56
+          },
+          {
+            "edge": "London",
+            "duration_s": 60.3,
+            "requests_ok": 109290,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 1813.8,
+            "throughput_mbps": 215.04,
+            "p99_ms": 1192.49
+          },
+          {
+            "edge": "Tokyo",
+            "duration_s": 60.3,
+            "requests_ok": 114297,
+            "requests_err": 0,
+            "exceptions": 0,
+            "rps": 1897.0,
+            "throughput_mbps": 211.37,
+            "p99_ms": 1977.39
+          }
+        ]
+      }
+    ],
+    "playback_canary": {
+      "elapsed_s": 195.9,
+      "total_listeners": 18,
+      "total_parts_seen": 296227,
+      "total_missing_parts": 3,
+      "total_stalls": 0,
+      "total_http_errors": 0,
+      "total_exceptions": 0
+    }
+  },
+  "measurement_notes": [
+    "One soak probe session tracks one stream at one playback edge.",
+    "Parts seen tracks playlist observations. Video probes fetched a subset of the observed part payloads.",
+    "Missing parts and stalls are probe counters. A stall flag can appear on a session with zero sequence misses.",
+    "Mesh percentiles are summarized from per-session values. The range is across session p99s. Audio mesh percentiles were unreported.",
+    "The load ramp used synthetic HTTP clients across three edges, with about 60 seconds per step. Playback continuity was measured separately by the ramp canary."
+  ],
+  "raw_result_file_sha256": {
+    "stability-60m/apac-4edges.json": "737feb9b0d29e39fe15044ad6ea892af90ab367799798f7495086a784f7920f4",
+    "stability-60m/eu-london.json": "ce4e3b1304a0809b142d70a45d46ef984fd74038ef3d2b74b3eeed87b929e5f9",
+    "stability-60m/na-chicago.json": "152f6ff4dc39cfb3c7463bd201bc6d6b62e47c6b51c3d32a4f7371afb731fd47",
+    "stability-60m/na-newark.json": "5f3fe1fc475ea555c868753d51c9aa2f7424a028b37bf9f8d8264ee88f689264",
+    "load-ramp/na-chicago.json": "4907ba9abe118295cf2a9b8fb90ee84bbe593d44639ae8af4c24570d26f3d0d5",
+    "load-ramp/eu-london.json": "1c8c7d2fccdd953a4a8c1512a54983bd0d66e1d660056ca9d3ed1d647761dedd",
+    "load-ramp/apac-tokyo.json": "874a2e4ce0a589e12c6ea3260eaf321898a2e02bccd263f66e0bc01610f03b8d",
+    "load-ramp/canary.json": "76b1894522d990ff1df636ed2cc12a7bc44fb3ba979c336e7f1d4f8061bd6a8a"
+  }
+}

@@ -13,6 +13,7 @@ and names the exact failed check.
 
 Evidence index:
 
+- [20261208-wvzk78z1k4.json](20261208-wvzk78z1k4.json) records the December 8 seven-edge LL-HLS soak and separate three-edge HTTP load ramp.
 - [2026-11-24-transport-comparison](2026-11-24-transport-comparison/README.md) contains charts, 972 per-case results, and provenance for the standalone RIST, SRT, and RaptorQ comparison.
 - [20261127-integration-6-main.json](20261127-integration-6-main.json) records the integration 6 pins, Linode archive, regenerated Wave 12 results, and merge verification.
 - [20261126-4k-wave12-audio-scoreboard.json](20261126-4k-wave12-audio-scoreboard.json) and [20261126-4k-wave12-audio-scoreboard-lkcloud.json](20261126-4k-wave12-audio-scoreboard-lkcloud.json) retain the four-region audio comparisons.
@@ -21,7 +22,7 @@ Evidence index:
 - `20261119T021701Z-linode-small-mesh.json`: 27-Nanode Linode series with regional distributors and private-VLAN LL-HLS edges: tuning sweeps, loss, relay failover, 200 concurrent readers, a 10-minute soak with a strict failure in Tokyo and Sydney, and ECMP source-port selection.
 - `20261119T200101Z-regional-cache.json`: 15-instance Linode run of the regional LL-HLS cache features on Nanodes: demand replication, load balance with admission, failover, stall and drain without a missing part, reader assignment and pinning, for 4K video and lossless audio, with a cache-mesh symbol size comparison.
 - `20261121T044850Z-edge-campaign.json`: 15-instance Linode run of the edge fault campaign: 40 scenarios of node failure, cache-network loss, clock skew, full disk, capacity of each role on a Nanode, admission, flash crowd, churn and hls.js playback, each with its question, criterion, checks and result. The result is `failed`: 24 pass, 3 are named gaps and 13 fail, and the record says why for each.
-- `20260728T113000Z-linode16-8track-recovery20-combined.json`: current ten-node GCP and Azure multitrack FLAC run with UDP and LL-HLS latency, source capacity, one Tokyo recovery-unit loss, and strict boundary failures.
+- `20260728T113000Z-linode16-8track-recovery20-combined.json`: July ten-node GCP and Azure multitrack FLAC run with UDP and LL-HLS latency, source capacity, one Tokyo recovery-unit loss, and strict boundary failures.
 - `20260715T223437Z.json`: recovery failed before the controlled-loss phase;
 - `20260715T225642Z.json`: complete passing restart, failover, recovery, and 2% loss run;
 - `20260715T230001Z.json`: repeat met latency gates but failed the strict one-object expiry bound;
