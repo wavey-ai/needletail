@@ -43,6 +43,40 @@ canary logged three missing parts and zero stall flags.
 
 [December 8 run evidence and measurement definitions](docs/real-world-tests/evidence/20261208-wvzk78z1k4.json)
 
+## Head-to-head with WebRTC services
+
+Needletail had the **lowest median 4K frame delivery latency** in every region
+with a recorded WebRTC comparison at the 5.1 Mbit/s rung. The benchmark used
+one 3840×2160 H.264 source at 24 fps across all systems.
+
+| Delivery path | London | New York | Tokyo | Sydney |
+| --- | ---: | ---: | ---: | ---: |
+| **Needletail RaptorQ over UDP** | **6 ms** | **37 ms** | **112 ms** | **132 ms** |
+| Needletail LL-HLS | 7 ms | 38 ms | 113 ms | 132 ms |
+| LiveKit self-hosted, one SFU per region | 14 ms | 50 ms | 123 ms | 138 ms |
+| LiveKit self-hosted, media from London | 20 ms | 51 ms | 129 ms | 145 ms |
+| LiveKit Cloud | 34 ms | 76 ms | 151 ms | — |
+| Cloudflare Realtime SFU | 29 ms | 64 ms | 141 ms | — |
+| Cloudflare Stream (WHIP/WHEP) | 24 ms | 58 ms | 132 ms | — |
+
+Latency runs from scheduled frame time to the last byte received. It includes
+the tested senders’ pacing, which differed between RTMP and WebRTC.
+[4K sweep methodology and results](docs/real-world-tests/2026-11-22-4k-against-cloudflare-and-livekit.md#answer-for-waves-1-to-4)
+
+In the throughput sweeps, the highest WebRTC result across all four regions was
+**164 Mbit/s** on LiveKit Cloud. In a separate November 29 retest, Needletail
+carried about **245 Mbit/s of 4K video** in each of the four regions. The video
+probes recorded zero missing parts and zero incomplete frames. The mesh logged
+one lost transport object at that bitrate.
+[WebRTC throughput sweep](docs/real-world-tests/2026-11-22-4k-against-cloudflare-and-livekit.md#answer-for-waves-1-to-4) · [Needletail retest](docs/real-world-tests/2026-11-29-perf-ab-4-continents.md)
+
+With standard 2.5 ms Opus in the four-region audio test, Needletail recorded
+lower median playout-on-arrival latency than Cloudflare Realtime, Cloudflare
+Stream, and LiveKit Cloud in each region. In separate Wave 12 audio tests,
+Needletail won **46 of 51** unflagged rows against self-hosted LiveKit, with one
+tie and four losses. It won **51 of 51** against LiveKit Cloud.
+[Matched Opus results](docs/real-world-tests/2026-11-21-audio-against-cloudflare-and-livekit.md) · [Wave 12 scorecards](docs/real-world-tests/2026-11-27-integration-6-main.md)
+
 ## Measured transport and codec latency
 
 RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fixed **4×–6× RTT** playout buffers (~300 ms transatlantic, **1.0–1.5 s** London → Sydney). Needletail uses **SRT/RIST only at the local ingest edge** and runs **RaptorQ FEC + whole-part ARQ fallback** across the mesh: random loss repairs in-flight in **12–25 ms** at any RTT, while bursts and outages fall back to ARQ with **0% frames lost** at **9.5% wire overhead** (vs 8.7% RIST / 38.9% SRT-FEC).
@@ -60,18 +94,6 @@ RIST and SRT are ARQ-first transports: under 1–5% packet loss they require fix
 </p>
 
 Full measured Needletail codec, transport, and unreliable-network tables: [docs/performance/codec-and-transport-latencies.md](docs/performance/codec-and-transport-latencies.md) ([PDF version](docs/performance/codec-and-transport-latencies.pdf)).
-
-## Comparison against Cloudflare Realtime and LiveKit
-
-In simultaneous four-continent dedicated-CPU tests (London, New York, Tokyo, Sydney), Needletail won **58 of 64 audio rows vs LiveKit Self-Hosted** and **63 of 64 vs LiveKit Cloud** (**51/51 clean**), maintained **0.00% missing audio** through 1–5% and burst loss, joined **7×–23× faster**, and carried **245 Mbit/s 4K60 whole across all four continents**.
-
-<p align="center">
-  <a href="docs/performance/codec-and-transport-latencies.md#4-head-to-head-comparison-needletail-vs-cloudflare-realtime--livekit">
-    <img src="docs/performance/charts/needletail-vs-cloudflare-livekit.svg" alt="Head-to-Head Comparison: Needletail vs Cloudflare Realtime and LiveKit" width="880">
-  </a>
-</p>
-
-Full comparison scoreboards and methodology: [Section 4 of the latency reference](docs/performance/codec-and-transport-latencies.md#4-head-to-head-comparison-needletail-vs-cloudflare-realtime--livekit) ([Page 4 of the PDF](docs/performance/codec-and-transport-latencies.pdf)), [audio comparison record](docs/real-world-tests/2026-11-21-audio-against-cloudflare-and-livekit.md), and [4K comparison record](docs/real-world-tests/2026-11-22-4k-against-cloudflare-and-livekit.md).
 
 ## Scale any streaming data on one horizontal mesh
 
