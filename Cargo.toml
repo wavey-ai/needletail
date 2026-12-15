@@ -1,13 +1,13 @@
 [package]
-name = "needletail-live"
+name = "wavey-needletail"
 version = "0.2.0"
-publish = false
 edition = "2021"
 default-run = "needletail"
 license-file = "LICENSE"
 description = "Product-level orchestration for the Needletail realtime media constellation"
 repository = "https://github.com/wavey-ai/needletail"
 readme = "README.md"
+exclude = ["docs/", "deploy/", "scripts/", "mission-control/", "bench/", "testdata/"]
 
 [lib]
 name = "needletail"
