@@ -7,3 +7,4 @@ pub mod operations_snapshot;
 pub mod pqc_tls;
 pub mod relay_topology;
 pub mod service_plan;
+pub mod wavey_rt_ingest;

@@ -16,6 +16,10 @@ name = "needletail"
 name = "needletail"
 path = "src/main.rs"
 
+[[bin]]
+name = "needletail-wavey-rt-ingest"
+path = "src/bin/needletail-wavey-rt-ingest.rs"
+
 [workspace]
 members = [".", "crates/capability-controller", "crates/edge-auth", "crates/media-capability"]
 exclude = ["mission-control"]
@@ -41,3 +45,4 @@ tokio = { version = "1.45", features = [
   "sync",
   "time",
 ] }
+wavey-rt = { path = "../wavey-rt/wavey-rt" }

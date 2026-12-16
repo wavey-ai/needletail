@@ -99,6 +99,14 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:22101")]
     uk_media_fec: SocketAddr,
 
+    /// Optional wavey-rt contributor ingress UDP bind address.
+    #[arg(long, env = "NEEDLETAIL_WAVEY_RT_LISTEN")]
+    wavey_rt_listen: Option<SocketAddr>,
+
+    /// Target latency in milliseconds for wavey-rt contributor ingress.
+    #[arg(long, default_value_t = 60)]
+    wavey_rt_latency_ms: u64,
+
     #[arg(long, default_value = "127.0.0.1:22102")]
     us_media_fec: SocketAddr,
 
@@ -628,7 +636,7 @@ fn local_relay_program(args: &Args) -> RelayProgram {
 
     RelayProgram {
         purpose: DeploymentPurpose::LocalQualification,
-        carrier: CarrierProfile::ControlledPrivateUdp,
+        carrier: CarrierProfile::WaveyRt,
         subscription_id: args.relay_subscription_id,
         media_deadline_ms: args.relay_deadline_ms,
         audio_epoch_redundant_ingress: false,
@@ -655,6 +663,15 @@ fn local_relay_program(args: &Args) -> RelayProgram {
         shared_domain_parents: Vec::new(),
         max_edges_per_forwarder: None,
         origin_standby: None,
+        wavey_rt_ingest: args.wavey_rt_listen.map(|listen_addr| {
+            needletail::wavey_rt_ingest::WaveyRtIngestOptions {
+                listen_addr,
+                lane: needletail::wavey_rt_ingest::WaveyRtLaneName::BroadcastIngest,
+                latency_ms: args.wavey_rt_latency_ms,
+                max_bitrate_bps: None,
+                reuse_port: false,
+            }
+        }),
         topology: RelayTopology {
             generation: args.relay_topology_generation,
             nodes: vec![

@@ -16,6 +16,7 @@ use crate::relay_topology::{
     PolicyViolation, RelayTopology, TopologyPolicy, DEFAULT_MAX_EDGES_PER_FORWARDER,
     MAX_ORIGINS_PER_STREAM,
 };
+use crate::wavey_rt_ingest::WaveyRtIngestOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +224,9 @@ pub struct RelayProgram {
     /// two contributors by two ingresses and nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_standby: Option<OriginStandby>,
+    /// Optional `wavey-rt` contributor ingress configuration for the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wavey_rt_ingest: Option<WaveyRtIngestOptions>,
     pub topology: RelayTopology,
     pub carrier_links: Vec<CarrierLink>,
 }
@@ -299,6 +303,8 @@ pub struct ContribRelayService {
     pub source_path_observation: Option<SourcePathObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary_path_observation: Option<SourcePathObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wavey_rt_ingest: Option<WaveyRtIngestOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,6 +395,19 @@ impl ContribRelayService {
         }
         if let Some(observation) = &self.secondary_path_observation {
             append_path_observation_arguments(&mut args, "--relay-secondary-path", observation);
+        }
+        if let Some(ingest) = &self.wavey_rt_ingest {
+            args.extend([
+                "--wavey-rt-listen".to_owned(),
+                ingest.listen_addr.to_string(),
+                "--wavey-rt-lane".to_owned(),
+                ingest.lane.cli_name().to_owned(),
+                "--wavey-rt-latency-ms".to_owned(),
+                ingest.latency_ms.to_string(),
+            ]);
+            if let Some(bps) = ingest.max_bitrate_bps {
+                args.extend(["--wavey-rt-max-bitrate-bps".to_owned(), bps.to_string()]);
+            }
         }
         args
     }
@@ -649,11 +668,13 @@ impl RelayProgram {
             (
                 DeploymentPurpose::Production,
                 CarrierProfile::ControlledPrivateUdp | CarrierProfile::ControlledPublicUdp,
-            ) => violations
-                .push("production public relay links require the QUIC Datagram carrier".to_owned()),
-            (_, CarrierProfile::QuicDatagram) => violations.push(
-                "QUIC Datagram argument emission awaits the service carrier backend".to_owned(),
+            ) => violations.push(
+                "production public relay links require the WaveyRt carrier".to_owned(),
             ),
+            (_, CarrierProfile::QuicDatagram) => violations.push(
+                "QuicDatagram carrier is retired; use CarrierProfile::WaveyRt".to_owned(),
+            ),
+            (_, CarrierProfile::WaveyRt) => {}
             _ => {}
         }
 
@@ -1025,6 +1046,7 @@ impl RelayProgram {
             media_deadline_ms: self.media_deadline_ms,
             source_path_observation: self.source_path_observation.clone(),
             secondary_path_observation: self.secondary_path_observation.clone(),
+            wavey_rt_ingest: self.wavey_rt_ingest.clone(),
         });
 
         let mut services = vec![contrib];
@@ -1052,6 +1074,7 @@ impl RelayProgram {
                 media_deadline_ms: self.media_deadline_ms,
                 source_path_observation: self.source_path_observation.clone(),
                 secondary_path_observation: self.secondary_path_observation.clone(),
+                wavey_rt_ingest: None,
             }));
             for link in &standby.carrier_links {
                 standby_parents.insert(
@@ -1146,6 +1169,9 @@ impl RelayProgram {
         debug_assert_eq!(services.len(), nodes.len() + contributors - 1);
         debug_assert!(standby_parents.is_empty());
         let mut production_readiness_gaps = self.purpose.readiness_gaps();
+        if self.carrier == CarrierProfile::WaveyRt {
+            production_readiness_gaps.retain(|gap| gap != "authenticated_public_carrier_pending");
+        }
         let mut shared = self
             .shared_domain_parents
             .iter()
@@ -1341,6 +1367,7 @@ mod tests {
             shared_domain_parents: Vec::new(),
             max_edges_per_forwarder: None,
             origin_standby: None,
+            wavey_rt_ingest: None,
             topology: RelayTopology {
                 generation: 7,
                 nodes: vec![
@@ -2565,5 +2592,39 @@ mod tests {
                 "expected --mesh-transport wavey-rt in {args:?}"
             );
         }
+        assert!(
+            !plan
+                .production_readiness_gaps
+                .iter()
+                .any(|gap| gap == "authenticated_public_carrier_pending"),
+            "wavey-rt clears the authenticated public carrier readiness gap: {:?}",
+            plan.production_readiness_gaps
+        );
+    }
+
+    #[test]
+    fn wavey_rt_contributor_ingest_emits_cli_arguments() {
+        let mut program = qualification_program();
+        program.carrier = CarrierProfile::WaveyRt;
+        program.wavey_rt_ingest = Some(WaveyRtIngestOptions {
+            listen_addr: address(24_000),
+            lane: crate::wavey_rt_ingest::WaveyRtLaneName::Video4k,
+            latency_ms: 45,
+            max_bitrate_bps: Some(160_000_000),
+            reuse_port: false,
+        });
+        let plan = program.compile().expect("wavey-rt ingest plan compiles");
+        let contrib = plan
+            .services
+            .iter()
+            .find(|s| s.node_id() == "contrib")
+            .expect("contrib service");
+        let args = contrib.relay_arguments();
+        assert!(args.windows(2).any(|w| w == ["--wavey-rt-listen", "127.0.0.1:24000"]));
+        assert!(args.windows(2).any(|w| w == ["--wavey-rt-lane", "video-4k"]));
+        assert!(args.windows(2).any(|w| w == ["--wavey-rt-latency-ms", "45"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--wavey-rt-max-bitrate-bps", "160000000"]));
     }
 }
