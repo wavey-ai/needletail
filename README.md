@@ -69,6 +69,23 @@ LiveKit Cloud in every region. In the separate Wave 12 audio tests it won
 losses, and **51 of 51** against LiveKit Cloud.
 [Matched Opus results](docs/real-world-tests/2026-11-21-audio-against-cloudflare-and-livekit.md) · [Wave 12 scorecards](docs/real-world-tests/2026-11-27-integration-6-main.md)
 
+### December 16 `wavey-rt` backbone promotion
+
+In dedicated bare-CPU Linode benchmarks across London, Newark (`69.7 ms` RTT),
+Tokyo (`213.8 ms` RTT), and Sydney (`250.3 ms` RTT), the pure-Rust
+[`wavey-rt`](https://github.com/wavey-ai/wavey-rt) transport outperformed
+RaptorQ block FEC, C `libsrt 1.5.7`, and C `librist 0.2.20` across 4K video,
+1 ms Opus Custom, 2.5 ms Opus, and 48 kHz 24-bit PCM:
+
+- **2-hop intercontinental 152 Mbit/s 4K relay (`London → Newark → Tokyo`, `106.9 ms` fiber speed of light):** `wavey-rt` cut-through delivered **0 / 288 lost frames** across clean (`p50 112.7 ms`, `0.00%` overhead), 1% loss on both hops (`p50 114.0 ms`, `p99 253.2 ms` vs RaptorQ `2,174.8 ms` and `17 / 288` lost, **`9.3×` less relay CPU** and **`29.1×` less edge RX CPU**), and 2% GE burst-4 on both hops (`0 / 288` vs `37 / 288` lost).
+- **Tight `1.5× RTT` 5% loss cliff (`152 Mbit/s` Atlantic @ `105 ms`):** `wavey-rt` lost **0 / 360 frames** (including with AES-128-GCM encryption) versus **267 / 360** for C `libsrt 1.5.7` and **360 / 360** collapse for C `librist 0.2.20`.
+- **Global `1 ms Opus` & `24-bit PCM`:** `W=32` sliding-window RLNC cut repair overhead **`6.5×`** (`15.4%` vs `100%` RaptorQ), cut London–Tokyo GE burst-4 drops **`5.4×`** (`33` vs `179` of `12,000`), and cut combined CPU **`6.6×`**.
+
+`wavey-rt` is integrated into `av-mesh` (`--mesh-transport wavey-rt`),
+`av-contrib` (`wavey_rt_uplink`), and Needletail service plans
+(`CarrierProfile::WaveyRt`). Live transatlantic 4K comparison:
+[wavey.baby/rt-lab](https://wavey.baby/rt-lab/).
+
 ### RaptorQ under packet loss
 
 The November 24 direct transport benchmark recorded 972 cases. In the
@@ -100,9 +117,12 @@ carry the identity, timing, and integrity data the mesh uses to verify each
 part. [Contributor boundary](docs/contributor-origin-boundary.md) · [Audio delivery lanes](docs/audio-delivery-lanes.md)
 
 **Distribution.** The directed acyclic relay graph assigns primary and warm
-secondary paths. RaptorQ repairs loss on the media path, with reliable object
-fetch available for repair. Regional distributors feed independent playback
-edges, which cache and verify the same objects. [Relay fabric](docs/relay-fabric.md)
+secondary paths. Nodes can run either the [`wavey-rt`](https://github.com/wavey-ai/wavey-rt)
+sliding-window RLNC + coded ARQ backbone (`CarrierProfile::WaveyRt`,
+`--mesh-transport wavey-rt`) or RaptorQ per-object repair on the media path,
+with reliable object fetch available for repair. Regional distributors feed
+independent playback edges, which cache and verify the same objects.
+[Relay fabric](docs/relay-fabric.md)
 
 **Playback and capacity.** Native HLS players can use the multivariant playlist
 at `/live/<stream-id>/master.m3u8`. The edge-hosted web player adds an HLS.js

@@ -69,6 +69,10 @@ pub enum CarrierProfile {
     /// Public-Internet production carrier seam. Service argument emission is
     /// gated until the QUIC Datagram backend is enabled in both services.
     QuicDatagram,
+    /// Unified pure-Rust `wavey-rt` carrier (1-RTT X25519 + AES-128-GCM,
+    /// adaptive sliding-window RLNC + coded ARQ across 4K video, 1 ms Opus,
+    /// and 24-bit PCM). Emits `--mesh-transport wavey-rt` on `av-mesh` plans.
+    WaveyRt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +318,10 @@ pub struct MeshRelayService {
     pub max_downstream_children: usize,
     pub topology_generation: u64,
     pub subscription_id: u64,
+    /// Optional inter-mesh transport override (`wavey-rt` when compiled with
+    /// [`CarrierProfile::WaveyRt`]; omitted for legacy RaptorQ plans).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_transport: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +460,9 @@ impl MeshRelayService {
                 standby.parent_node_id.clone(),
                 "--relay-secondary-promoted".to_owned(),
             ]);
+        }
+        if let Some(transport) = &self.mesh_transport {
+            args.extend(["--mesh-transport".to_owned(), transport.clone()]);
         }
         args.extend([
             "--relay-topology-generation".to_owned(),
@@ -1123,6 +1134,8 @@ impl RelayProgram {
                 max_downstream_children: self.topology.limits.max_downstream_children,
                 topology_generation: self.topology.generation,
                 subscription_id: self.subscription_id,
+                mesh_transport: (self.carrier == CarrierProfile::WaveyRt)
+                    .then(|| "wavey-rt".to_owned()),
             }));
         }
         services.sort_by(|left, right| left.node_id().cmp(right.node_id()));
@@ -2523,5 +2536,34 @@ mod tests {
         }
         // The same port on an address of its own is the standby's.
         assert!(two_contributor_program().compile().is_ok());
+    }
+
+    #[test]
+    fn wavey_rt_carrier_emits_mesh_transport_flag_without_carrier_violations() {
+        let mut program = merged_program();
+        program.carrier = CarrierProfile::WaveyRt;
+        let plan = program
+            .compile()
+            .expect("wavey-rt carrier should compile cleanly");
+        assert_eq!(plan.carrier, CarrierProfile::WaveyRt);
+
+        let mesh_services: Vec<&MeshRelayService> = plan
+            .services
+            .iter()
+            .filter_map(|svc| match svc {
+                CompiledService::AvMesh(mesh) => Some(mesh),
+                CompiledService::AvContrib(_) => None,
+            })
+            .collect();
+        assert!(!mesh_services.is_empty());
+        for mesh in mesh_services {
+            assert_eq!(mesh.mesh_transport.as_deref(), Some("wavey-rt"));
+            let args = mesh.relay_arguments();
+            assert!(
+                args.windows(2)
+                    .any(|w| w[0] == "--mesh-transport" && w[1] == "wavey-rt"),
+                "expected --mesh-transport wavey-rt in {args:?}"
+            );
+        }
     }
 }
